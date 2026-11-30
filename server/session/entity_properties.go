@@ -7,9 +7,14 @@ import (
 )
 
 // IntProperty defines one integer entity property, read on the client with query.property(Name).
+// With Bool set it is a boolean property (0 or 1), and with Enum set an enum property whose value
+// is the index of one of the Enum names: vanilla mobs such as minecraft:chicken need theirs defined
+// before the client can draw them.
 type IntProperty struct {
 	Name     string
 	Min, Max int32
+	Bool     bool
+	Enum     []string
 }
 
 // PropertiedEntityType is an entity type with integer entity properties. The session sends their
@@ -53,7 +58,14 @@ func (s *Session) sendEntityProperties(w *world.World) {
 func intPropertyData(id string, defs []IntProperty) map[string]any {
 	props := make([]map[string]any, 0, len(defs))
 	for _, p := range defs {
-		props = append(props, map[string]any{"name": p.Name, "type": int32(0), "min": p.Min, "max": p.Max})
+		switch {
+		case len(p.Enum) > 0:
+			props = append(props, map[string]any{"name": p.Name, "type": int32(3), "enum": p.Enum})
+		case p.Bool:
+			props = append(props, map[string]any{"name": p.Name, "type": int32(2)})
+		default:
+			props = append(props, map[string]any{"name": p.Name, "type": int32(0), "min": p.Min, "max": p.Max})
+		}
 	}
 	return map[string]any{"type": id, "properties": props}
 }
