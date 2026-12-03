@@ -48,10 +48,23 @@ func Groups() []Group {
 }
 
 // RegisterGroup registers a group as a creative group, exposing it in the creative inventory. It can then
-// be referenced using its name when calling RegisterItem.
+// be referenced using its name when calling RegisterItem. A group registered again under a name
+// that is already registered stays one group: it takes the new icon if it had none (the client
+// logs "Duplicate CreativeGroup ... with different icons" for two groups of one name).
 func RegisterGroup(group Group) {
 	creativeMu.Lock()
 	defer creativeMu.Unlock()
+	if group.Name != "" {
+		for i, g := range creativeGroups {
+			if g.Name != group.Name {
+				continue
+			}
+			if g.Icon.Empty() && !group.Icon.Empty() {
+				creativeGroups[i].Icon = group.Icon
+			}
+			return
+		}
+	}
 	creativeGroups = append(creativeGroups, group)
 }
 
@@ -130,24 +143,28 @@ func registerCreativeItems() {
 	if err := nbt.Unmarshal(creativeItemData, &m); err != nil {
 		panic(err)
 	}
+	// Groups registered before (custom items of the same group) keep their place, so the items
+	// find their group by the name of its entry, not by its index in creativeGroups.
+	names := make([]string, len(m.Groups))
 	for i, group := range m.Groups {
 		name := group.Name
 		if name == "" {
 			name = fmt.Sprint("anon", i)
 		}
+		names[i] = name
 		st, _ := itemStackFromEntry(group.Icon)
 		c := Category{category(group.Category)}
 		RegisterGroup(Group{Category: c, Name: name, Icon: st})
 	}
 	for _, data := range m.Items {
-		if data.GroupIndex >= int32(len(creativeGroups)) {
+		if data.GroupIndex < 0 || data.GroupIndex >= int32(len(names)) {
 			panic(fmt.Errorf("invalid group index %v for item %v", data.GroupIndex, data.Name))
 		}
 		st, ok := itemStackFromEntry(data)
 		if !ok {
 			continue
 		}
-		RegisterItem(Item{st, creativeGroups[data.GroupIndex].Name})
+		RegisterItem(Item{st, names[data.GroupIndex]})
 	}
 }
 
