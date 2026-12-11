@@ -20,7 +20,7 @@ func preserveLoginSkin(s *skin.Skin, d login.ClientData) {
 		CapeImageWidth: uint32(d.CapeImageWidth), CapeImageHeight: uint32(d.CapeImageHeight), CapeData: s.Cape.Pix, CapeID: d.CapeID,
 		GeometryDataEngineVersion: decode(d.SkinGeometryVersion), AnimationData: decode(d.SkinAnimationData),
 		PremiumSkin: d.PremiumSkin, PersonaSkin: d.PersonaSkin, PersonaCapeOnClassicSkin: d.CapeOnClassicSkin,
-		Trusted: d.TrustedSkin, OverrideAppearance: d.OverrideSkin, ProfileHash: d.ProfileHash,
+		Trusted: protocol.Option(d.TrustedSkin), OverrideAppearance: d.OverrideSkin, ProfileHash: d.ProfileHash,
 		SkinColour: loginSkinColour(d.SkinColour), ArmSize: protocol.ArmSizeWide,
 	}
 	if d.ArmSize == "slim" {

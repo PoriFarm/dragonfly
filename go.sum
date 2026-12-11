@@ -1,5 +1,5 @@
-github.com/RICHMCBE/gophertunnel v1.63.0-dotori.1 h1:e2k1KNcU35yUyY9Mox8q5kG84n/Qezt+ZRrAI326+Bs=
-github.com/RICHMCBE/gophertunnel v1.63.0-dotori.1/go.mod h1:sluxapcMsUBSO/AzYgZMFTDY6ITtNlW+ttxE9ZyhdHk=
+github.com/PoriFarm/gophertunnel v1.64.0-dotori.1 h1:Izp2rush+k8gvDJ3P2eoOHUU3cegWEtQqldKtzbwc1I=
+github.com/PoriFarm/gophertunnel v1.64.0-dotori.1/go.mod h1:OpxxoP/hK8wJiy63u9ZADh3yZ/d1KpoZOY+m60e3zpc=
 github.com/brentp/intintmap v0.0.0-20251106190759-56907b1f8479 h1:UZbbt19ACBOFO+CiDQFjaEoPJkBhj7GNGtIq59WR6Os=
 github.com/brentp/intintmap v0.0.0-20251106190759-56907b1f8479/go.mod h1:TOk10ahXejq9wkEaym3KPRNeuR/h5Jx+s8QRWIa2oTM=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
