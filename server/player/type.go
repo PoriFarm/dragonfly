@@ -61,3 +61,9 @@ func (ptype) BBox(e world.Entity) cube.BBox {
 }
 func (t ptype) DecodeNBT(map[string]any, *world.EntityData) {}
 func (t ptype) EncodeNBT(*world.EntityData) map[string]any  { return nil }
+
+// SaveWithChunk keeps players out of saved chunks. A player is saved through its own provider
+// (PlayerProvider) and is never registered as a chunk entity type, so a copy written with the
+// chunk could not be read back: the next start logged "read column: unknown entity type
+// minecraft:player" for every chunk a player stood in when it was saved.
+func (ptype) SaveWithChunk() bool { return false }
