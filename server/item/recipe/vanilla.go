@@ -170,6 +170,12 @@ func registerVanilla() {
 		panic(err)
 	}
 
+	type potionBrew struct {
+		input, reagent Item
+		output         item.Stack
+		in, out        int32
+	}
+	var brews []potionBrew
 	for _, r := range potionRecipes.Potions {
 		input, ok := r.Input.Item()
 		reagent, okTwo := r.Reagent.Item()
@@ -178,6 +184,26 @@ func registerVanilla() {
 			// This can be expected to happen - refer to the comment above.
 			continue
 		}
+		brews = append(brews, potionBrew{input: input, reagent: reagent, output: output, in: r.Input.Meta, out: r.Output.Meta})
+	}
+	// Only send brews whose input potion can be brewed from water with the recipes kept above. A potion type
+	// is only first brewed from an item, and when that item is unknown here (1.26.70 brews its new potion
+	// types 47 and 48 from ice_ball), the brews that start from that type remain. The client does not know
+	// such a type either, reads it as another one and refuses the recipe as a duplicate.
+	brewable := map[int32]bool{0: true}
+	for changed := true; changed; {
+		changed = false
+		for _, b := range brews {
+			if brewable[b.in] && !brewable[b.out] {
+				brewable[b.out], changed = true, true
+			}
+		}
+	}
+	for _, b := range brews {
+		if !brewable[b.in] {
+			continue
+		}
+		input, reagent, output := b.input, b.reagent, b.output
 
 		Register(Potion{recipe{
 			input:  []Item{input, reagent},
