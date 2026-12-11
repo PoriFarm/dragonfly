@@ -1616,6 +1616,13 @@ func (w *World) columnFrom(c *chunk.Column, _ ChunkPos) *Column {
 			w.conf.Log.Error("read column: entity without identifier field", "ID", e.ID)
 			continue
 		}
+		if eid == "minecraft:player" {
+			// Older builds wrote players into chunks (player.Type.SaveWithChunk). They are saved
+			// through the player provider and cannot be read back here: drop the copy and mark
+			// the column so the next save removes it from disk.
+			col.modified = true
+			continue
+		}
 		t, ok := w.conf.Entities.Lookup(eid)
 		if !ok {
 			w.conf.Log.Error("read column: unknown entity type", "ID", e.ID, "type", eid)
