@@ -58,6 +58,10 @@ type Server struct {
 	// p holds a map of all players currently connected to the server. When they
 	// leave, they are removed from the map.
 	p map[uuid.UUID]*onlinePlayer
+	// leaving holds, per player UUID, a channel closed once that player has
+	// left and its data is saved, so that a new session of the same player
+	// loads the saved data rather than stale data.
+	leaving map[uuid.UUID]chan struct{}
 	// pwg is a sync.WaitGroup used to wait for all players to be disconnected
 	// before server shutdown, so that their data is saved properly.
 	pwg sync.WaitGroup
@@ -465,6 +469,15 @@ func (srv *Server) wait() {
 // channel.
 func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listener) {
 	id := uuid.MustParse(conn.IdentityData().Identity)
+	// A client that crashed, lost its network or was force closed often joins
+	// again before its old connection times out. Like the vanilla server, end
+	// the old session and let the new one in, but only after the old session
+	// has saved, so the new one loads current data.
+	if !srv.replaceSession(ctx, id) {
+		_ = l.Disconnect(conn, "Already logged in.")
+		srv.conf.Log.Debug("spawn failed: already logged in", "raddr", conn.RemoteAddr())
+		return
+	}
 	data := srv.defaultGameData()
 
 	var d player.Config
@@ -497,6 +510,7 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 		return
 	}
 	if _, ok := srv.Player(id); ok {
+		// Another session of this player got in while this one was starting.
 		_ = l.Disconnect(conn, "Already logged in.")
 		srv.conf.Log.Debug("spawn failed: already logged in", "raddr", conn.RemoteAddr())
 		return
@@ -558,12 +572,73 @@ func (srv *Server) dimension(dimension world.Dimension) *world.World {
 	}
 }
 
+// replaceSessionTimeout bounds how long a new session of a player waits for
+// that player's old session to end and save.
+const replaceSessionTimeout = 15 * time.Second
+
+// replaceSessionMessage is shown to the old session of a player that joined again.
+const replaceSessionMessage = "다른 곳에서 다시 접속해서 이 연결을 끊었어요."
+
+// replaceSession disconnects a session of the player with the UUID passed that
+// is still online and waits until it has left and its data is saved. It
+// returns false if the old session did not end in time or ctx ended.
+func (srv *Server) replaceSession(ctx context.Context, id uuid.UUID) bool {
+	ctx, cancel := context.WithTimeout(ctx, replaceSessionTimeout)
+	defer cancel()
+	if h, ok := srv.Player(id); ok {
+		srv.conf.Log.Debug("ending the old session of a player that joined again", "uuid", id)
+		go func() {
+			_, _ = player.Call(ctx, h, func(_ *world.Tx, p *player.Player) (struct{}, error) {
+				p.Disconnect(replaceSessionMessage)
+				return struct{}{}, nil
+			})
+		}()
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		srv.pmu.RLock()
+		_, online := srv.p[id]
+		saved := srv.leaving[id]
+		srv.pmu.RUnlock()
+		switch {
+		case !online && saved == nil:
+			return true
+		case saved != nil:
+			select {
+			case <-saved:
+			case <-ctx.Done():
+				return false
+			}
+		default:
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				return false
+			}
+		}
+	}
+}
+
 // handleSessionClose handles the closing of a session. It removes the player
 // of the session from the server.
 func (srv *Server) handleSessionClose(tx *world.Tx, c session.Controllable) {
 	srv.pmu.Lock()
 	_, ok := srv.p[c.UUID()]
 	delete(srv.p, c.UUID())
+	if ok {
+		// A new session of this player waits on this until the data is saved.
+		saved := make(chan struct{})
+		srv.leaving[c.UUID()] = saved
+		defer func() {
+			srv.pmu.Lock()
+			if srv.leaving[c.UUID()] == saved {
+				delete(srv.leaving, c.UUID())
+			}
+			srv.pmu.Unlock()
+			close(saved)
+		}()
+	}
 	srv.pmu.Unlock()
 	if !ok {
 		// When a player disconnects immediately after a session is started, it
