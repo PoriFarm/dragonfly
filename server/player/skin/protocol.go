@@ -9,6 +9,9 @@ import (
 type protocolSnapshot struct {
 	data        []byte
 	fingerprint [32]byte
+	// trusted is kept apart from data: protocol.Optional has no exported fields, so JSON drops it
+	// and clients would treat the skin as untrusted.
+	trusted protocol.Optional[bool]
 }
 
 func (s Skin) fingerprint() [32]byte {
@@ -28,7 +31,7 @@ func (s Skin) fingerprint() [32]byte {
 // Server edits invalidate it, preventing stale profile hashes on custom skins.
 func (s *Skin) PreserveProtocol(p protocol.Skin) {
 	data, _ := json.Marshal(p)
-	s.original = &protocolSnapshot{data: data, fingerprint: s.fingerprint()}
+	s.original = &protocolSnapshot{data: data, fingerprint: s.fingerprint(), trusted: p.Trusted}
 }
 
 func (s Skin) OriginalProtocol() (protocol.Skin, bool) {
@@ -37,5 +40,6 @@ func (s Skin) OriginalProtocol() (protocol.Skin, bool) {
 	}
 	var p protocol.Skin
 	err := json.Unmarshal(s.original.data, &p)
+	p.Trusted = s.original.trusted
 	return p, err == nil
 }
