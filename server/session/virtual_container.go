@@ -155,6 +155,21 @@ func (s *Session) retryRefusedContainer() bool {
 	return true
 }
 
+// keepPendingContainer handles a ContainerClose(255) that arrives while a menu still waits to be
+// opened. The client has not been sent that menu yet, so the 255 is about the container before it:
+// closing on it dropped the new menu and left the player with no screen. It counts as the report
+// the menu waits for; if the client is in fact still closing, it refuses the open and
+// retryRefusedContainer sends it again. It reports whether a menu was waiting.
+func (s *Session) keepPendingContainer(tx *world.Tx) bool {
+	menu := s.virtualContainer
+	if menu == nil || menu.ready {
+		return false
+	}
+	s.closingWindow.Store(0)
+	s.openWaitingVirtualContainer(tx)
+	return true
+}
+
 type virtualContainerLatencyHandler struct{}
 
 func (*virtualContainerLatencyHandler) Handle(pk packet.Packet, s *Session, tx *world.Tx, _ Controllable) error {
