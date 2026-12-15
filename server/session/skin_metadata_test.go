@@ -9,7 +9,7 @@ import (
 
 func TestSkinProtocolMetadataRoundTrip(t *testing.T) {
 	for _, persona := range []bool{false, true} {
-		p := protocol.Skin{SkinID: "shared-id", FullID: "full", PlayFabID: "fab", ProfileHash: "profile", SkinImageWidth: 64, SkinImageHeight: 64, SkinData: make([]byte, 64*64*4), SkinGeometry: []byte(`{}`), SkinResourcePatch: []byte(`{"geometry":{"default":"geometry.humanoid.custom"}}`), ArmSize: protocol.ArmSizeSlim, PersonaSkin: persona, GeometryDataEngineVersion: []byte("1.26.50"), AnimationData: []byte("animation"), PremiumSkin: true, CapeID: "cape-id", Trusted: true}
+		p := protocol.Skin{SkinID: "shared-id", FullID: "full", ProfileHash: "profile", SkinImageWidth: 64, SkinImageHeight: 64, SkinData: make([]byte, 64*64*4), SkinGeometry: []byte(`{}`), SkinResourcePatch: []byte(`{"geometry":{"default":"geometry.humanoid.custom"}}`), ArmSize: protocol.ArmSizeSlim, PersonaSkin: persona, GeometryDataEngineVersion: []byte("1.26.50"), AnimationData: []byte("animation"), PremiumSkin: true, CapeID: "cape-id", Trusted: protocol.Option(true)}
 		s, err := protocolToSkin(p)
 		if err != nil {
 			t.Fatal(err)
