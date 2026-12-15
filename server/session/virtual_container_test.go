@@ -292,3 +292,36 @@ func TestRefusedMenuCloseDoesNotWait(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A ContainerClose(255) about the previous container keeps the menu waiting to be opened, which
+// opens once the client answers the latency request; a menu already sent is left to the retry.
+func TestPendingMenuSurvivesRefusal(t *testing.T) {
+	w := world.New()
+	defer w.Close()
+	s := &Session{br: world.DefaultBlockRegistry, packets: make(chan packet.Packet, 100), closeBackground: make(chan struct{})}
+	if err := w.Do(func(tx *world.Tx) {
+		if s.keepPendingContainer(tx) {
+			t.Fatal("no menu reported as waiting")
+		}
+		if err := s.OpenVirtualContainer(tx, cube.Pos{0, 64, 0}, "first", inventory.New(27, nil), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		h := &virtualContainerLatencyHandler{}
+		_ = h.Handle(&packet.NetworkStackLatency{Timestamp: s.virtualContainer.token * 1_000_000, NeedsResponse: true}, s, tx, nil)
+		if s.keepPendingContainer(tx) {
+			t.Fatal("open menu reported as waiting")
+		}
+		if err := s.OpenVirtualContainer(tx, cube.Pos{0, 64, 0}, "second", inventory.New(27, nil), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !s.keepPendingContainer(tx) || s.virtualContainer == nil || s.virtualContainer.ready {
+			t.Fatal("waiting menu not kept until the latency answer")
+		}
+		_ = h.Handle(&packet.NetworkStackLatency{Timestamp: s.virtualContainer.token * 1_000_000, NeedsResponse: true}, s, tx, nil)
+		if !s.virtualContainer.ready {
+			t.Fatal("kept menu did not open")
+		}
+	}).Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
