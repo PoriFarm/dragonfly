@@ -15,12 +15,12 @@ func Components(identifier string, b world.CustomBlock, blockID int32) map[strin
 	builder := NewComponentBuilder(identifier, components, blockID)
 	if emitter, ok := b.(block.LightEmitter); ok {
 		builder.AddComponent("minecraft:light_emission", map[string]any{
-			"emission": int32(emitter.LightEmissionLevel()),
+			"emission": uint8(emitter.LightEmissionLevel()),
 		})
 	}
 	if diffuser, ok := b.(block.LightDiffuser); ok {
 		builder.AddComponent("minecraft:light_dampening", map[string]any{
-			"lightLevel": int32(diffuser.LightDiffusionLevel()),
+			"lightLevel": uint8(diffuser.LightDiffusionLevel()),
 		})
 	}
 	if _, ok := b.(block.Breakable); ok {
