@@ -98,6 +98,9 @@ func (p *Player) RequestDismount(jumping bool) {
 		p.Dismount()
 		return
 	}
+	if d, ok := ridden.(interface{ ServerDismount() bool }); ok && d.ServerDismount() {
+		return // the client asks every tick jump is held, but never left its seat
+	}
 	for _, v := range p.viewers() {
 		if lv, ok := v.(linkViewer); ok {
 			lv.ViewEntityLink(p, ridden, true)
