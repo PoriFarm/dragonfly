@@ -125,6 +125,9 @@ func (s *Session) addSpecificMetadata(e any, m protocol.EntityMetadata) {
 	if st, ok := e.(sitter); ok && st.Sitting() {
 		m.SetFlag(protocol.EntityDataKeyFlags, protocol.EntityDataFlagSitting)
 	}
+	if d, ok := e.(serverDismounted); ok && d.ServerDismount() {
+		m.SetFlag(protocol.EntityDataKeyFlagsTwo, protocol.EntityDataFlagDoesServerAuthOnlyDismount&63)
+	}
 	if sc, ok := e.(scoreTag); ok {
 		m[protocol.EntityDataKeyScore] = sc.ScoreTag()
 	}
@@ -316,6 +319,12 @@ type named interface {
 
 type markVariant interface {
 	MarkVariant() int32
+}
+
+// serverDismounted is a vehicle only the server gets riders off: the client keeps its player seated
+// when jump or sneak is pressed, so jump may be held to steer it (player.RideInput).
+type serverDismounted interface {
+	ServerDismount() bool
 }
 
 // sitter is an entity that may sit, such as a pet told to stay: the client reads it with
