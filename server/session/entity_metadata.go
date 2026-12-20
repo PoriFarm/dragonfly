@@ -122,6 +122,9 @@ func (s *Session) addSpecificMetadata(e any, m protocol.EntityMetadata) {
 	if v, ok := e.(markVariant); ok {
 		m[protocol.EntityDataKeyMarkVariant] = v.MarkVariant()
 	}
+	if st, ok := e.(sitter); ok && st.Sitting() {
+		m.SetFlag(protocol.EntityDataKeyFlags, protocol.EntityDataFlagSitting)
+	}
 	if sc, ok := e.(scoreTag); ok {
 		m[protocol.EntityDataKeyScore] = sc.ScoreTag()
 	}
@@ -313,6 +316,12 @@ type named interface {
 
 type markVariant interface {
 	MarkVariant() int32
+}
+
+// sitter is an entity that may sit, such as a pet told to stay: the client reads it with
+// query.is_sitting.
+type sitter interface {
+	Sitting() bool
 }
 
 type alwaysShowNameTag interface {
