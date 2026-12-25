@@ -494,10 +494,12 @@ func (s *Session) SendForm(f form.Form) {
 		s.conf.Log.Debug("SendForm: more than 10 active forms: dropping an existing one")
 		for k := range h.forms {
 			delete(h.forms, k)
+			h.formOver(k)
 			break
 		}
 	}
 	h.forms[id] = f
+	h.shown, h.shownAt = id, time.Now()
 	h.mu.Unlock()
 
 	s.writePacket(&packet.ModalFormRequest{
@@ -515,6 +517,7 @@ func (s *Session) SendServerSettings(f form.Form) {
 	if len(h.forms) > 10 {
 		for k := range h.forms {
 			delete(h.forms, k)
+			h.formOver(k)
 			break
 		}
 	}
@@ -526,11 +529,29 @@ func (s *Session) SendServerSettings(f form.Form) {
 // CloseForm closes any forms that the player currently has open. If the player has no forms open, nothing
 // happens.
 func (s *Session) CloseForm() {
-	h := s.handlers[packet.IDModalFormResponse].(*ModalFormResponseHandler)
+	h, ok := s.handlers[packet.IDModalFormResponse].(*ModalFormResponseHandler)
+	if !ok {
+		return
+	}
 	h.mu.Lock()
 	h.currentID.Add(1) // Supersede any pending UserBusy retry.
 	h.mu.Unlock()
 	s.writePacket(&packet.ClientBoundCloseForm{})
+}
+
+// formOpenFor is how long a form without an answer is taken to be open: the client drops some unseen.
+const formOpenFor = 3 * time.Minute
+
+// FormOpen reports whether the form last sent to the player has not been answered or closed yet.
+func (s *Session) FormOpen() bool {
+	h, ok := s.handlers[packet.IDModalFormResponse].(*ModalFormResponseHandler)
+	if !ok {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, open := h.forms[h.shown]
+	return open && time.Since(h.shownAt) < formOpenFor
 }
 
 // Transfer transfers the player to a server with the IP and port passed.
@@ -867,6 +888,9 @@ func (s *Session) SendChargeItemComplete() {
 // ShowHudElement shows a HUD element to the player if it is not already shown. If the element is waiting to
 // be hidden, it will be removed from the updates and remain visible to the player.
 func (s *Session) ShowHudElement(e hud.Element) {
+	if s == Nop {
+		return
+	}
 	s.hudMu.Lock()
 	defer s.hudMu.Unlock()
 
@@ -880,6 +904,9 @@ func (s *Session) ShowHudElement(e hud.Element) {
 // HideHudElement hides a HUD element from the player if it is not already hidden. If the element is waiting
 // to be shown, it will be removed from the updates and remain hidden from the player.
 func (s *Session) HideHudElement(e hud.Element) {
+	if s == Nop {
+		return
+	}
 	s.hudMu.Lock()
 	defer s.hudMu.Unlock()
 
