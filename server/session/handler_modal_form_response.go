@@ -6,6 +6,7 @@ import (
 	"github.com/df-mc/dragonfly/server/player/form"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,27 @@ type ModalFormResponseHandler struct {
 	mu        sync.Mutex
 	forms     map[uint32]form.Form
 	currentID atomic.Uint32
+	// shown is the form last sent to be looked at, not one of the settings page.
+	shown   uint32
+	shownAt time.Time
+	// over are the forms last answered or given up, the oldest overwritten first at overAt.
+	over   [formsOver]uint32
+	overAt int
+}
+
+// formsOver is how many forms are remembered after they were answered: a second answer comes within
+// moments of the first.
+const formsOver = 32
+
+// formOver notes that form id takes no answer any more. h.mu must be held.
+func (h *ModalFormResponseHandler) formOver(id uint32) {
+	h.over[h.overAt] = id
+	h.overAt = (h.overAt + 1) % formsOver
+}
+
+// formWasOver reports whether form id was sent and answered or given up not long ago. h.mu must be held.
+func (h *ModalFormResponseHandler) formWasOver(id uint32) bool {
+	return id != 0 && slices.Contains(h.over[:], id)
 }
 
 // Handle ...
@@ -25,7 +47,15 @@ func (h *ModalFormResponseHandler) Handle(p packet.Packet, s *Session, tx *world
 	h.mu.Lock()
 	f, ok := h.forms[pk.FormID]
 	delete(h.forms, pk.FormID)
+	late := !ok && h.formWasOver(pk.FormID)
+	if ok {
+		h.formOver(pk.FormID)
+	}
 	h.mu.Unlock()
+	if late {
+		// Two presses in one frame, such as Enter twice, answer a form twice. The first answer counts.
+		return nil
+	}
 
 	resp, exists := pk.ResponseData.Value()
 	if reason, cancelled := pk.CancelReason.Value(); ok && !exists && cancelled && reason == packet.ModalFormCancelReasonUserBusy {
