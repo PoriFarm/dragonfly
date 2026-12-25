@@ -88,7 +88,12 @@ type Session struct {
 	// closingWindow is the window ID + 1 of a container the server closed and the client has not
 	// yet reported closed (0: none). The client takes about half a second to close it, and a
 	// container opened meanwhile is closed again by the client (ContainerClose 255).
-	closingWindow     atomic.Uint32
+	closingWindow atomic.Uint32
+	// closingSeen is set when the player had used the container being closed: it was on their screen,
+	// so the client will report it closed. afterClosing runs once it does (WhenContainerClosed).
+	// Both belong to the world goroutine.
+	closingSeen       bool
+	afterClosing      []func(*world.Tx)
 	swingingArm       atomic.Bool
 	changingSlot      atomic.Bool
 	changingDimension atomic.Bool
