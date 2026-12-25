@@ -27,13 +27,31 @@ type virtualContainer struct {
 	opened              time.Time
 	retries             int
 	close, afterRequest func(*world.Tx)
+	// used is set once the player pressed something in the menu: the client did show it.
+	used bool
+	// previous is the window ID + 1 of the container closed for this menu until the client reports it
+	// closed, and closeWait how long the menu waits for that before it is sent all the same.
+	previous  uint32
+	closeWait time.Duration
+	// resent is set once the menu was sent again because that report came after it (lateClose).
+	resent bool
+	// syncToken is the latency request of SyncVirtualContainer that synced waits for.
+	syncToken int64
+	synced    func(*world.Tx)
+	// replacing is set while RewriteVirtualContainer writes the slots, which are then sent as one.
+	replacing bool
 }
 
-// virtualContainerFallback opens a menu whose latency answer never came, and maxCloseWait bounds how
-// long a menu waits for the client to report the previous container closed.
+// virtualContainerFallback opens a menu whose latency answer never came. maxCloseWait and seenCloseWait
+// bound how long a menu waits for the client to report the previous container closed. It reports a
+// container it showed, but only when it is done closing it: 0.5s after the request for a light window,
+// 1.9s for a heavy one (2026-12-25 실측). A menu sent before that is refused or, just at the end, lost
+// without a word, so for a container the player had used the menu waits as long as it takes. One
+// that was never on the screen is never reported, and waiting for it only kept the player waiting.
 const (
 	virtualContainerFallback = 500 * time.Millisecond
-	maxCloseWait             = 1500 * time.Millisecond
+	maxCloseWait             = 500 * time.Millisecond
+	seenCloseWait            = 4 * time.Second
 )
 
 // openWaitingVirtualContainer opens the pending menu once both the latency answer came and the
@@ -57,7 +75,7 @@ func (s *Session) fallbackVirtualContainer(menu *virtualContainer, after time.Du
 			if s.virtualContainer != menu || menu.ready {
 				return
 			}
-			if s.closingWindow.Load() != 0 && time.Since(menu.requested) < maxCloseWait {
+			if s.closingWindow.Load() != 0 && time.Since(menu.requested) < menu.closeWait {
 				s.fallbackVirtualContainer(menu, 100*time.Millisecond)
 				return
 			}
@@ -72,7 +90,11 @@ func (s *Session) OpenVirtualContainer(tx *world.Tx, pos cube.Pos, title string,
 		return fmt.Errorf("virtual chest requires 27 or 54 slots")
 	}
 	s.closeCurrentContainer(tx, false)
-	menu := &virtualContainer{pos: []cube.Pos{pos}, world: tx.World(), token: -time.Now().UnixNano(), requested: time.Now(), close: close, afterRequest: afterRequest}
+	menu := &virtualContainer{pos: []cube.Pos{pos}, world: tx.World(), token: -time.Now().UnixNano(), requested: time.Now(), close: close, afterRequest: afterRequest,
+		previous: s.closingWindow.Load(), closeWait: maxCloseWait}
+	if menu.previous != 0 && s.closingSeen {
+		menu.closeWait = seenCloseWait
+	}
 	if inv.Size() == 54 {
 		menu.pos = append(menu.pos, pos.Side(cube.FaceEast))
 	}
@@ -96,7 +118,7 @@ func (s *Session) OpenVirtualContainer(tx *world.Tx, pos cube.Pos, title string,
 		s.writePacket(&packet.BlockActorData{Position: protocol.BlockPos{int32(p.X()), int32(p.Y()), int32(p.Z())}, NBTData: data})
 	}
 	inv.SlotFunc(func(slot int, _, after item.Stack) {
-		if s.virtualContainer == menu && menu.ready {
+		if s.virtualContainer == menu && menu.ready && !menu.replacing {
 			s.ViewSlotChange(slot, after)
 		}
 	})
@@ -116,7 +138,9 @@ func (s *Session) closeVirtualContainer(tx *world.Tx, clientRequested bool) bool
 	s.virtualContainer = nil
 	inv := s.openedWindow.Load()
 	inv.SlotFunc(func(int, item.Stack, item.Stack) {})
-	s.closeWindow(clientRequested)
+	if s.closeWindow(clientRequested) && !clientRequested {
+		s.closingSeen = menu.used
+	}
 	if tx.World() == menu.world {
 		for _, pos := range menu.pos {
 			s.ViewBlockUpdate(pos, tx.Block(pos), 0)
@@ -144,6 +168,10 @@ const (
 // the close. A later 255 closes the menu. It reports whether the refusal was handled.
 func (s *Session) retryRefusedContainer() bool {
 	menu := s.virtualContainer
+	if menu != nil && menu.ready && menu.resent && time.Since(menu.opened) <= refusedOpenWindow {
+		// Sent a second time to a client done closing: it refuses that because the first is up after all.
+		return true
+	}
 	if menu == nil || !menu.ready || menu.retries >= maxRefusedOpens || time.Since(menu.opened) > refusedOpenWindow {
 		return false
 	}
@@ -165,9 +193,123 @@ func (s *Session) keepPendingContainer(tx *world.Tx) bool {
 	if menu == nil || menu.ready {
 		return false
 	}
+	if menu.closeWait == seenCloseWait && s.closingWindow.Load() != 0 {
+		return true // the report itself is still to come
+	}
 	s.closingWindow.Store(0)
 	s.openWaitingVirtualContainer(tx)
 	return true
+}
+
+// closeReported handles the client's report that it closed window id, which the server had closed. It
+// opens the menu that waited for it and runs what WhenContainerClosed was given. It reports whether the
+// report was one of a container already given up on, which needs no answer: answered after the next
+// menu was sent, the answer closed that menu.
+func (s *Session) closeReported(tx *world.Tx, id byte) (late bool) {
+	menu := s.virtualContainer
+	if s.closingWindow.CompareAndSwap(uint32(id)+1, 0) {
+		if menu != nil {
+			menu.previous = 0
+		}
+		return false
+	}
+	if menu == nil || menu.previous != uint32(id)+1 {
+		return false
+	}
+	menu.previous = 0
+	if menu.ready && !menu.resent && !menu.used {
+		// The menu was sent while the client was still closing the one before and may be lost. It is sent
+		// once more, whether or not it is: only its ContainerOpen, so nothing the player did runs twice.
+		menu.ready, menu.acked, menu.resent = false, false, true
+		menu.token = -time.Now().UnixNano()
+		s.writePacket(&packet.NetworkStackLatency{Timestamp: menu.token, NeedsResponse: true})
+		s.fallbackVirtualContainer(menu, virtualContainerFallback)
+	}
+	return true
+}
+
+// containerClosed runs what waited for the client to be done closing.
+func (s *Session) containerClosed(tx *world.Tx) {
+	waiting := s.afterClosing
+	s.afterClosing = nil
+	for _, f := range waiting {
+		f(tx)
+	}
+	s.openWaitingVirtualContainer(tx)
+}
+
+// WhenContainerClosed runs f as soon as the client reports the container the server just closed as
+// closed, when it takes a new window or form again. With no container closing f runs at once, and with
+// no report after a while.
+func (s *Session) WhenContainerClosed(tx *world.Tx, f func(*world.Tx)) {
+	if s.closingWindow.Load() == 0 {
+		f(tx)
+		return
+	}
+	done := false
+	once := func(tx *world.Tx) {
+		if !done {
+			done = true
+			f(tx)
+		}
+	}
+	s.afterClosing = append(s.afterClosing, once)
+	wait := maxCloseWait
+	if s.closingSeen {
+		wait = seenCloseWait
+	}
+	w, closing := tx.World(), s.closingWindow.Load()
+	time.AfterFunc(wait, func() {
+		select {
+		case <-s.closeBackground:
+			return
+		default:
+		}
+		w.Do(func(tx *world.Tx) {
+			if !done {
+				s.closingWindow.CompareAndSwap(closing, 0) // given up on
+			}
+			once(tx)
+		})
+	})
+}
+
+// RewriteVirtualContainer runs f, which writes slots of the open menu, and sends the client all the slots
+// in one packet. Sent one by one the client redraws between them: it showed the title of one screen over
+// the rows of another for a second (2026-12-25 실측).
+func (s *Session) RewriteVirtualContainer(f func()) {
+	menu := s.virtualContainer
+	if menu == nil {
+		f()
+		return
+	}
+	menu.replacing = true
+	f()
+	menu.replacing = false
+	if menu.ready {
+		s.sendInv(s.openedWindow.Load(), s.openedWindowID.Load())
+	}
+}
+
+// SyncVirtualContainer runs f when the client answers that it has handled everything sent of the open menu
+// so far, or of the menu once it is opened if it still waits for that. A client busy drawing answers late, up
+// to seconds; one that never does never has f run.
+func (s *Session) SyncVirtualContainer(tx *world.Tx, f func(*world.Tx)) {
+	menu := s.virtualContainer
+	if menu == nil {
+		f(tx)
+		return
+	}
+	menu.syncToken, menu.synced = 0, f
+	if menu.ready {
+		s.syncVirtualContainer(menu)
+	}
+}
+
+// syncVirtualContainer asks the client for the answer menu.synced waits for.
+func (s *Session) syncVirtualContainer(menu *virtualContainer) {
+	menu.syncToken = -time.Now().UnixNano()
+	s.writePacket(&packet.NetworkStackLatency{Timestamp: menu.syncToken, NeedsResponse: true})
 }
 
 type virtualContainerLatencyHandler struct{}
@@ -175,6 +317,12 @@ type virtualContainerLatencyHandler struct{}
 func (*virtualContainerLatencyHandler) Handle(pk packet.Packet, s *Session, tx *world.Tx, _ Controllable) error {
 	response := pk.(*packet.NetworkStackLatency)
 	menu := s.virtualContainer
+	if menu != nil && menu.syncToken != 0 && latencyAnswers(response.Timestamp, menu.syncToken) {
+		f := menu.synced
+		menu.syncToken, menu.synced = 0, nil
+		f(tx)
+		return nil
+	}
 	if menu == nil || menu.ready || !latencyAnswers(response.Timestamp, menu.token) {
 		return nil
 	}
@@ -204,4 +352,7 @@ func (s *Session) openVirtualContainerReady(tx *world.Tx, menu *virtualContainer
 	s.writePacket(&packet.ContainerOpen{WindowID: byte(s.openedWindowID.Load()), ContainerType: protocol.ContainerTypeContainer,
 		ContainerPosition: protocol.BlockPos{int32(pos.X()), int32(pos.Y()), int32(pos.Z())}, ContainerEntityUniqueID: -1})
 	s.sendInv(s.openedWindow.Load(), s.openedWindowID.Load())
+	if menu.synced != nil {
+		s.syncVirtualContainer(menu)
+	}
 }
