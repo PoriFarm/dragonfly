@@ -410,6 +410,21 @@ func (p *Player) Chat(msg ...any) {
 	_, _ = fmt.Fprintf(chat.Global, "<%v> %v\n", p.Name(), message)
 }
 
+// CommandTyped tells the handler, if it wants to know, that the player is about to run a command they
+// typed. ExecuteCommand alone also runs those the server starts for a button.
+func (p *Player) CommandTyped() {
+	if h, ok := p.Handler().(interface{ HandleCommandTyped(*Player) }); ok {
+		h.HandleCommandTyped(p)
+	}
+}
+
+// LoadingDone tells the handler, if it wants to know, that the client has put its loading screen away.
+func (p *Player) LoadingDone() {
+	if h, ok := p.Handler().(interface{ HandleLoadingDone(*Player) }); ok {
+		h.HandleLoadingDone(p)
+	}
+}
+
 // ExecuteCommand executes a command passed as the player. If the command could not be found, or if the usage
 // was incorrect, an error message is sent to the player. This message should start with a "/" for the command to be
 // recognised.
@@ -492,6 +507,11 @@ func (p *Player) SendForm(f form.Form) {
 // happens.
 func (p *Player) CloseForm() {
 	p.session().CloseForm()
+}
+
+// FormOpen reports whether the form last sent to the player has not been answered or closed yet.
+func (p *Player) FormOpen() bool {
+	return p.session().FormOpen()
 }
 
 // ShowCoordinates enables the vanilla coordinates for the player.
