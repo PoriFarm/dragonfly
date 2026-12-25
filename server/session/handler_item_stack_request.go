@@ -53,8 +53,11 @@ func (h *ItemStackRequestHandler) Handle(p packet.Packet, s *Session, tx *world.
 		if hook, ok := c.(interface{ InventoryTransactionCommitted() }); ok {
 			hook.InventoryTransactionCommitted()
 		}
-		if menu := s.virtualContainer; menu != nil && menu.afterRequest != nil {
-			menu.afterRequest(tx)
+		if menu := s.virtualContainer; menu != nil {
+			menu.used = menu.used || menu.ready
+			if menu.afterRequest != nil {
+				menu.afterRequest(tx)
+			}
 		}
 	}()
 
@@ -74,6 +77,7 @@ func (h *ItemStackRequestHandler) handleRequest(req protocol.ItemStackRequest, s
 	defer func() {
 		if err != nil {
 			h.reject(req.RequestID, s, tx)
+			h.showPressed(req, s, tx)
 			return
 		}
 		h.resolve(req.RequestID, s)
@@ -214,6 +218,7 @@ func (h *ItemStackRequestHandler) handleSwap(a *protocol.SwapStackRequestAction,
 	if guard, ok := c.(interface {
 		AllowInventoryDestination(*inventory.Inventory, int, item.Stack) bool
 	}); ok && (!guard.AllowInventoryDestination(invB, int(a.Destination.Slot), i) || !guard.AllowInventoryDestination(invA, int(a.Source.Slot), dest)) {
+		h.pressDenied(s, invA, int(a.Source.Slot), invB, int(a.Destination.Slot))
 		return fmt.Errorf("inventory destination denied")
 	}
 
@@ -231,6 +236,62 @@ func (h *ItemStackRequestHandler) handleSwap(a *protocol.SwapStackRequestAction,
 	h.collectRewards(s, invA, int(a.Source.Slot), tx, c)
 	h.collectRewards(s, invA, int(a.Destination.Slot), tx, c)
 	return nil
+}
+
+// swapPresser may be implemented by the handler of a virtual container whose slots are buttons. A hotbar
+// swap on such a slot is a press; HandleDeniedSwap tells of one that was refused because the stack in the
+// hotbar may not leave the player. Nothing is moved: the request is rejected all the same.
+type swapPresser interface {
+	HandleDeniedSwap(slot int)
+}
+
+// showPressed sends both slots of a refused hotbar swap with a virtual container again, as they are. The client
+// had put one stack in the place of the other, and takes them back only when it gets to the refusal.
+func (h *ItemStackRequestHandler) showPressed(req protocol.ItemStackRequest, s *Session, tx *world.Tx) {
+	if s.virtualContainer == nil {
+		return
+	}
+	for _, action := range req.Actions {
+		swap, ok := action.(*protocol.SwapStackRequestAction)
+		if !ok {
+			continue
+		}
+		for _, slot := range []protocol.StackRequestSlotInfo{swap.Source, swap.Destination} {
+			inv, ok := s.invByID(int32(slot.Container.ContainerID), tx)
+			if !ok {
+				continue
+			}
+			it, err := inv.Item(int(slot.Slot))
+			if err != nil {
+				continue
+			}
+			switch inv {
+			case s.inv:
+				s.sendItem(it, int(slot.Slot), protocol.WindowIDInventory)
+			case s.openedWindow.Load():
+				s.sendItem(it, int(slot.Slot), s.openedWindowID.Load())
+			}
+		}
+	}
+}
+
+// pressDenied reports a refused swap between the player's own inventory and an open virtual container to
+// the container's handler, if it takes presses.
+func (h *ItemStackRequestHandler) pressDenied(s *Session, invA *inventory.Inventory, slotA int, invB *inventory.Inventory, slotB int) {
+	if s.virtualContainer == nil {
+		return
+	}
+	window, slot := s.openedWindow.Load(), slotA
+	switch {
+	case invA == window && invB == s.inv:
+	case invB == window && invA == s.inv:
+		slot = slotB
+	default:
+		return
+	}
+	if presser, ok := window.Handler().(swapPresser); ok {
+		presser.HandleDeniedSwap(slot)
+	}
 }
 
 // collectRewards checks if the source inventory has rewards for the player, for example, experience rewards when
