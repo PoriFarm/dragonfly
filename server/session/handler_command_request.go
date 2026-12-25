@@ -20,6 +20,10 @@ func (h *CommandRequestHandler) Handle(p packet.Packet, _ *Session, _ *world.Tx,
 	}
 
 	h.origin = pk.CommandOrigin
+	// A command from the client itself, not one the server runs for a button.
+	if t, ok := c.(interface{ CommandTyped() }); ok {
+		t.CommandTyped()
+	}
 	c.ExecuteCommand(pk.CommandLine)
 	return nil
 }
