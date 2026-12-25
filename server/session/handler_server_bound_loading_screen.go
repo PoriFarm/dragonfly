@@ -15,8 +15,11 @@ type ServerBoundLoadingScreenHandler struct {
 }
 
 // Handle ...
-func (h *ServerBoundLoadingScreenHandler) Handle(p packet.Packet, s *Session, _ *world.Tx, _ Controllable) error {
+func (h *ServerBoundLoadingScreenHandler) Handle(p packet.Packet, s *Session, _ *world.Tx, c Controllable) error {
 	pk := p.(*packet.ServerBoundLoadingScreen)
+	if l, ok := c.(interface{ LoadingDone() }); ok && pk.Type == packet.LoadingScreenTypeEnd {
+		l.LoadingDone()
+	}
 	v, ok := pk.LoadingScreenID.Value()
 	expected := h.expectedID.Load()
 
