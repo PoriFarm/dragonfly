@@ -12,9 +12,15 @@ type ContainerCloseHandler struct{}
 func (h *ContainerCloseHandler) Handle(p packet.Packet, s *Session, tx *world.Tx, c Controllable) error {
 	pk := p.(*packet.ContainerClose)
 
-	if pk.WindowID != 0xff && s.closingWindow.CompareAndSwap(uint32(pk.WindowID)+1, 0) {
-		// The client finished closing the container the server closed: a menu waiting on it opens.
-		defer s.openWaitingVirtualContainer(tx)
+	if pk.WindowID != 0xff {
+		if s.closeReported(tx, pk.WindowID) {
+			c.MoveItemsToInventory()
+			return nil
+		}
+		if s.closingWindow.Load() == 0 {
+			// The client finished closing the container the server closed: what waited for it runs.
+			defer s.containerClosed(tx)
+		}
 	}
 	c.MoveItemsToInventory()
 
