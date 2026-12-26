@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/df-mc/dragonfly/server/block/cube"
@@ -28,6 +29,9 @@ type DB struct {
 	dir  string
 	ldat *leveldat.Data
 	set  *world.Settings
+
+	entityMu sync.Mutex
+	entityOf map[int64]dbKey // the chunk that stored an entity last
 }
 
 // Open creates a new provider reading and writing from/to files under the path
@@ -442,11 +446,24 @@ func (db *DB) storeEntities(batch *leveldb.Batch, k dbKey, entities []chunk.Enti
 		newIDs = append(newIDs, e.ID)
 	}
 
-	// Remove entities that are no longer referenced.
+	// Remove entities that are no longer referenced. One that went to another chunk may have been stored there
+	// before this one is: it is that chunk's now.
+	db.entityMu.Lock()
+	defer db.entityMu.Unlock()
+	if db.entityOf == nil {
+		db.entityOf = map[int64]dbKey{}
+	}
 	for _, uniqueID := range previousIDs {
-		if !slices.Contains(newIDs, uniqueID) {
-			batch.Delete(entityIndex(uniqueID))
+		if slices.Contains(newIDs, uniqueID) {
+			continue
 		}
+		if owner, ok := db.entityOf[uniqueID]; !ok || owner == k {
+			batch.Delete(entityIndex(uniqueID))
+			delete(db.entityOf, uniqueID)
+		}
+	}
+	for _, uniqueID := range newIDs {
+		db.entityOf[uniqueID] = k
 	}
 	if len(entities) == 0 {
 		batch.Delete(idsKey)
