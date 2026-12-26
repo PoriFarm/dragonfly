@@ -1229,13 +1229,27 @@ func (w *World) save(f func(*Tx, ChunkPos, *Column)) execFunc {
 }
 
 // saveChunk saves a chunk and its entities to disk after compacting the chunk.
-func (w *World) saveChunk(_ *Tx, pos ChunkPos, c *Column) {
-	if !w.conf.ReadOnly && c.modified {
-		c.Compact()
-		if err := w.conf.Provider.StoreColumn(pos, w.conf.Dim, w.columnTo(c, pos)); err != nil {
-			w.conf.Log.Error("save chunk: "+err.Error(), "X", pos[0], "Z", pos[1])
-		}
+func (w *World) saveChunk(_ *Tx, pos ChunkPos, c *Column) { w.storeChunk(pos, c) }
+
+// storeChunk is saveChunk and reports whether all of the chunk is on disk now.
+func (w *World) storeChunk(pos ChunkPos, c *Column) bool {
+	// What is in a chest, and what an entity holds, changes without the chunk being marked as modified: a chunk
+	// with one of those is always stored.
+	if w.conf.ReadOnly || !c.modified && len(c.BlockEntities) == 0 && !slices.ContainsFunc(c.Entities, savedWithChunk) {
+		return true
 	}
+	c.Compact()
+	if err := w.conf.Provider.StoreColumn(pos, w.conf.Dim, w.columnTo(c, pos)); err != nil {
+		w.conf.Log.Error("save chunk: "+err.Error(), "X", pos[0], "Z", pos[1])
+		return false
+	}
+	return true
+}
+
+// savedWithChunk reports whether e is written to disk with the chunk it is in.
+func savedWithChunk(e *EntityHandle) bool {
+	transient, ok := e.t.(interface{ SaveWithChunk() bool })
+	return !ok || transient.SaveWithChunk()
 }
 
 // closeChunk saves a chunk and its entities to disk after compacting the chunk.
@@ -1245,7 +1259,9 @@ func (w *World) closeChunk(tx *Tx, pos ChunkPos, c *Column) {
 	if h, ok := w.Handler().(interface{ HandleChunkUnload(*Tx, ChunkPos) }); ok {
 		h.HandleChunkUnload(tx, pos)
 	}
-	w.saveChunk(tx, pos, c)
+	if !w.storeChunk(pos, c) && !w.closed.Load() {
+		return // keep it loaded: what changed in it is nowhere else
+	}
 	w.scheduledUpdates.removeChunk(pos)
 	w.redstone.removeChunk(pos)
 	// Note: We close c.Entities here because some entities may remove
@@ -1582,7 +1598,7 @@ func (w *World) columnTo(col *Column, pos ChunkPos) *chunk.Column {
 		Tick:            w.scheduledUpdates.currentTick,
 	}
 	for _, e := range col.Entities {
-		if transient, ok := e.t.(interface{ SaveWithChunk() bool }); ok && !transient.SaveWithChunk() {
+		if !savedWithChunk(e) {
 			continue
 		}
 		data := e.encodeNBT()
