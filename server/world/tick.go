@@ -230,7 +230,7 @@ func (t ticker) tickEntities(tx *Tx, tick int64) {
 			c.Entities = append(c.Entities, handle)
 			// Both chunks have to be stored: one no longer has the entity, the other has it now.
 			saved := savedWithChunk(handle)
-			c.modified = c.modified || saved
+			c.modified, c.moved = c.modified || saved, c.moved || saved
 
 			var viewers []Viewer
 
@@ -239,7 +239,7 @@ func (t ticker) tickEntities(tx *Tx, tick int64) {
 			// the loaders from the old chunk. We can assume they never saw the entity in the first place.
 			if old, ok := tx.World().chunks[lastPos]; ok {
 				old.Entities = sliceutil.DeleteVal(old.Entities, handle)
-				old.modified = old.modified || saved
+				old.modified, old.moved = old.modified || saved, old.moved || saved
 				viewers = old.viewers
 			}
 
