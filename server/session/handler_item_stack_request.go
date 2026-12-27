@@ -526,6 +526,9 @@ func (h *ItemStackRequestHandler) setItemInSlot(slot protocol.StackRequestSlotIn
 
 	before, _ := inv.Item(sl)
 	_ = inv.SetItem(sl, i)
+	if s.virtualContainer == nil && s.containerOpened.Load() && inv == s.openedWindow.Load() {
+		tx.MarkMoved(*s.openedPos.Load())
+	}
 
 	respSlot := protocol.StackResponseSlotInfo{
 		Slot:                 slot.Slot,
