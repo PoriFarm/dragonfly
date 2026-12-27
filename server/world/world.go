@@ -888,6 +888,7 @@ func (w *World) addEntityAt(tx *Tx, handle *EntityHandle, pos mgl64.Vec3) Entity
 
 	c := tx.chunk(chunkPos)
 	c.Entities, c.modified = append(c.Entities, handle), true
+	c.moved = c.moved || savedWithChunk(handle)
 
 	e := handle.mustEntity(tx)
 	for _, v := range c.viewers {
@@ -914,6 +915,7 @@ func (w *World) removeEntity(e Entity, tx *Tx) *EntityHandle {
 
 	c := tx.chunk(pos)
 	c.Entities, c.modified = sliceutil.DeleteVal(c.Entities, handle), true
+	c.moved = c.moved || savedWithChunk(handle)
 
 	w.removeEntityFromViewLayers(e)
 	for _, v := range c.viewers {
@@ -1236,6 +1238,7 @@ func (w *World) storeChunk(pos ChunkPos, c *Column) bool {
 	// What is in a chest, and what an entity holds, changes without the chunk being marked as modified: a chunk
 	// with one of those is always stored.
 	if w.conf.ReadOnly || !c.modified && len(c.BlockEntities) == 0 && !slices.ContainsFunc(c.Entities, savedWithChunk) {
+		c.moved = false
 		return true
 	}
 	c.Compact()
@@ -1243,6 +1246,7 @@ func (w *World) storeChunk(pos ChunkPos, c *Column) bool {
 		w.conf.Log.Error("save chunk: "+err.Error(), "X", pos[0], "Z", pos[1])
 		return false
 	}
+	c.moved = false
 	return true
 }
 
@@ -1556,7 +1560,17 @@ func (w *World) autoSave() {
 		case <-closeUnused.C:
 			<-w.exec(w.closeUnusedChunks)
 		case <-save.C:
-			w.Save()
+			<-w.exec(func(tx *Tx) {
+				f := w.saveChunk
+				if !w.beforeSave(tx) {
+					f = func(tx *Tx, pos ChunkPos, c *Column) {
+						if !c.moved {
+							w.saveChunk(tx, pos, c)
+						}
+					}
+				}
+				w.save(f)(tx)
+			})
 		case <-w.closing:
 			w.running.Done()
 			return
@@ -1564,10 +1578,25 @@ func (w *World) autoSave() {
 	}
 }
 
+// beforeSave calls Config.BeforeSave and returns what it does.
+func (w *World) beforeSave(tx *Tx) bool {
+	if w.conf.BeforeSave == nil || w.conf.ReadOnly {
+		return true
+	}
+	return w.conf.BeforeSave(tx)
+}
+
 // closeUnusedChunk closes all chunks currently not in use by any viewer.
 func (w *World) closeUnusedChunks(tx *Tx) {
+	saved := true
+	for _, c := range w.chunks {
+		if len(c.viewers) == 0 && c.moved {
+			saved = w.beforeSave(tx)
+			break
+		}
+	}
 	for pos, c := range w.chunks {
-		if len(c.viewers) == 0 {
+		if len(c.viewers) == 0 && (saved || !c.moved) {
 			w.closeChunk(tx, pos, c)
 		}
 	}
@@ -1577,6 +1606,9 @@ func (w *World) closeUnusedChunks(tx *Tx) {
 // viewers and loaders.
 type Column struct {
 	modified bool
+	// moved is set when a player may have moved items into or out of the chunk since it was last stored, see
+	// Tx.MarkMoved.
+	moved bool
 
 	*chunk.Chunk
 	Entities      []*EntityHandle
