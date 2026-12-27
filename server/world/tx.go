@@ -62,6 +62,42 @@ func (tx *Tx) DeferErr(f func(tx *Tx) error) *Task {
 	return tx.deferTask(f)
 }
 
+// MarkMoved tells that items were, or are about to be, moved into or out of a block or entity at pos, so that
+// SaveMoved stores it. The blocks next to pos are included, as the other half of a chest is one of them.
+// Entities that are added or removed need no mark.
+func (tx *Tx) MarkMoved(pos cube.Pos) {
+	for _, p := range [...]cube.Pos{pos, pos.Side(cube.FaceNorth), pos.Side(cube.FaceSouth), pos.Side(cube.FaceWest), pos.Side(cube.FaceEast)} {
+		if c, ok := tx.World().chunks[chunkPosFromBlockPos(p)]; ok {
+			c.moved = true
+		}
+	}
+}
+
+// Moved reports whether SaveMoved has anything to store.
+func (tx *Tx) Moved() bool {
+	for _, c := range tx.World().chunks {
+		if c.moved {
+			return true
+		}
+	}
+	return false
+}
+
+// SaveMoved stores the chunks that items were moved in since they were last stored. It costs a fraction of
+// World.Save and is for storing an inventory in between: with only one of the two stored, a crash doubles or
+// loses what was moved.
+func (tx *Tx) SaveMoved() {
+	w := tx.World()
+	if w.conf.ReadOnly {
+		return
+	}
+	for pos, c := range w.chunks {
+		if c.moved {
+			w.storeChunk(pos, c)
+		}
+	}
+}
+
 // Range returns the lower and upper bounds of the World that the Tx is
 // operating on.
 func (tx *Tx) Range() cube.Range {
