@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/df-mc/dragonfly/server/world/mcdb"
 	"github.com/google/uuid"
 	"github.com/sandertv/gophertunnel/minecraft"
+	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 	"github.com/sandertv/gophertunnel/minecraft/resource"
 )
@@ -54,10 +56,18 @@ type Config struct {
 	// ResourcePackPublisher publishes all packs, including generated custom-item packs,
 	// before listeners are created and may attach HTTP download locations.
 	ResourcePackPublisher func([]*resource.Pack) []*resource.Pack
+	// ResourcePackSelector, if set, is called for every joining player with the published packs and returns
+	// the packs to offer, for example without their download location while that location is down.
+	ResourcePackSelector func(identity login.IdentityData, packs []*resource.Pack) []*resource.Pack
+	// ResourcePacksDone, if set, is called once a joining player says it has all packs.
+	ResourcePacksDone func(identity login.IdentityData, addr net.Addr)
 	// ResourcesRequires specifies if the downloading of resource packs is
 	// required to join the server. If set to true, players will not be able to
 	// join without first downloading and applying the Resources above.
 	ResourcesRequired bool
+	// ResourcePackDelivery controls how fast Resources are sent over the game connection. All listeners of the
+	// server share its Limiter.
+	ResourcePackDelivery minecraft.ResourcePackDeliveryConfig
 	// DisableResourceBuilding specifies if automatic resource pack building for
 	// custom items should be disabled. Dragonfly, by default, automatically
 	// produces a resource pack for custom items. If this is not desired (for
