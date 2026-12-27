@@ -147,6 +147,7 @@ func (h Hopper) Tick(_ int64, pos cube.Pos, tx *world.Tx) {
 		inserted := h.insertItem(pos, tx)
 		extracted := h.extractItem(pos, tx)
 		if inserted || extracted {
+			tx.MarkMoved(pos) // so that both ends are stored together, also across a chunk border
 			h.TransferCooldown = 8
 			tx.SetBlock(pos, h, nil)
 			return
