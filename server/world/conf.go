@@ -44,6 +44,11 @@ type Config struct {
 	// By default, SaveInterval is set to 10 minutes. Setting SaveInterval to
 	// a negative number disables automatic saving entirely.
 	SaveInterval time.Duration
+	// BeforeSave, if not nil, is called right before chunks that items were moved in are written: at every
+	// automatic save, and when such a chunk is unloaded. What holds the other side of those moves, like the
+	// inventories of the players, can be stored there, so that a crash finds both of the same moment. If it
+	// returns false, as it could not, these chunks stay as they were stored and are tried again later.
+	BeforeSave func(tx *Tx) bool
 	// ChunkUnloadInterval specifies how often unused chunks should be unloaded
 	// from memory when no longer in use. By default, this is set to 2 minutes.
 	// ChunkUnloadInterval should not be used to prevent chunks from unloading
