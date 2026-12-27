@@ -205,6 +205,7 @@ func (conf Config) New() *Server {
 		incoming: make(chan incoming),
 		p:        make(map[uuid.UUID]*onlinePlayer),
 		leaving:  make(map[uuid.UUID]chan struct{}),
+		loading:  make(map[uuid.UUID]uint64),
 		world:    &world.World{}, nether: &world.World{}, end: &world.World{},
 	}
 	for _, lf := range conf.Listeners {
