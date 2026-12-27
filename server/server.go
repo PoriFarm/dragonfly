@@ -62,6 +62,9 @@ type Server struct {
 	// left and its data is saved, so that a new session of the same player
 	// loads the saved data rather than stale data.
 	leaving map[uuid.UUID]chan struct{}
+	// loading holds the number of the last login of a player whose data is loading, and logins counts them.
+	loading map[uuid.UUID]uint64
+	logins  uint64
 	// pwg is a sync.WaitGroup used to wait for all players to be disconnected
 	// before server shutdown, so that their data is saved properly.
 	pwg sync.WaitGroup
@@ -478,6 +481,10 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 		srv.conf.Log.Debug("spawn failed: already logged in", "raddr", conn.RemoteAddr())
 		return
 	}
+	// What is loaded below is only good for as long as nobody else of this account played: of several logins
+	// loading at once only the last to start gets in, as it alone cannot hold data from before another's visit.
+	login := srv.beginLogin(id)
+	defer srv.endLogin(id, login)
 	data := srv.defaultGameData()
 
 	var d player.Config
@@ -509,7 +516,7 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 		srv.conf.Log.Debug("spawn failed: "+err.Error(), "raddr", conn.RemoteAddr())
 		return
 	}
-	if _, ok := srv.Player(id); ok {
+	if _, ok := srv.Player(id); ok || !srv.lastLogin(id, login) {
 		// Another session of this player got in while this one was starting.
 		_ = l.Disconnect(conn, "Already logged in.")
 		srv.conf.Log.Debug("spawn failed: already logged in", "raddr", conn.RemoteAddr())
@@ -518,6 +525,31 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 	_ = conn.WritePacket(&packet.ItemRegistry{Items: srv.customItems})
 	srv.conf.Log.Debug("player spawn handshake completed", "raddr", conn.RemoteAddr())
 	srv.incoming <- srv.createPlayer(id, conn, d, w)
+}
+
+// beginLogin notes a login of the player with the UUID passed that is about to load its data and returns its number.
+func (srv *Server) beginLogin(id uuid.UUID) uint64 {
+	srv.pmu.Lock()
+	defer srv.pmu.Unlock()
+	srv.logins++
+	srv.loading[id] = srv.logins
+	return srv.logins
+}
+
+// lastLogin reports whether no other login of the player began after login.
+func (srv *Server) lastLogin(id uuid.UUID, login uint64) bool {
+	srv.pmu.RLock()
+	defer srv.pmu.RUnlock()
+	return srv.loading[id] == login
+}
+
+// endLogin forgets login. An older one still loading does not become the last by that.
+func (srv *Server) endLogin(id uuid.UUID, login uint64) {
+	srv.pmu.Lock()
+	defer srv.pmu.Unlock()
+	if srv.loading[id] == login {
+		delete(srv.loading, id)
+	}
 }
 
 // defaultGameData returns a minecraft.GameData as sent for a new player. It
