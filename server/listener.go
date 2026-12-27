@@ -25,6 +25,8 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/sandertv/gophertunnel/minecraft"
+	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
+	"github.com/sandertv/gophertunnel/minecraft/resource"
 )
 
 // Listener is a source for connections that may be listened on by a Server using Server.listen. Proxies can use this to
@@ -142,7 +144,7 @@ func (uc UserConfig) rakNetListenerFunc(conf Config) (Listener, error) {
 		return nil, fmt.Errorf("create RakNet listener: %w", err)
 	}
 	conf.Log.Info("RakNet listener running.", "addr", l.Addr())
-	return listener{Listener: l}, nil
+	return listener{Listener: l, packs: conf.ResourcePacksDone}, nil
 }
 
 // netherNetListenerFunc returns a Listener accepting NetherNet connections,
@@ -172,7 +174,7 @@ func ListenNetwork(conf Config, network minecraft.Network, address string) (List
 	if err != nil {
 		return nil, err
 	}
-	return listener{Listener: l}, nil
+	return listener{Listener: l, packs: conf.ResourcePacksDone}, nil
 }
 
 // NetherNetConfig may be used to create a NetherNet Listener for a Server, accepting
@@ -386,7 +388,7 @@ func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 	}()
 
 	conf.Log.Info("NetherNet listener running.", "addr", tcp.Addr())
-	return listener{Listener: l, close: deferred.Close}, nil
+	return listener{Listener: l, close: deferred.Close, packs: conf.ResourcePacksDone}, nil
 }
 
 // logHTTPRequests logs signaling requests at debug level before passing them to next. The
@@ -405,8 +407,14 @@ func listenerConfig(conf Config) minecraft.ListenConfig {
 		AuthenticationDisabled: conf.AuthDisabled,
 		ResourcePacks:          conf.Resources,
 		TexturePacksRequired:   conf.ResourcesRequired,
+		ResourcePackDelivery:   conf.ResourcePackDelivery,
 		Compression:            conf.Compression,
 		Allow:                  conf.Allower.Allow,
+	}
+	if conf.ResourcePackSelector != nil {
+		cfg.FetchResourcePacks = func(identity login.IdentityData, _ login.ClientData, current []*resource.Pack) []*resource.Pack {
+			return conf.ResourcePackSelector(identity, current)
+		}
 	}
 	if conf.Log.Enabled(context.Background(), slog.LevelDebug) {
 		cfg.ErrorLog = conf.Log.With("net origin", "gophertunnel")
@@ -418,7 +426,8 @@ func listenerConfig(conf Config) minecraft.ListenConfig {
 // Server.
 type listener struct {
 	*minecraft.Listener
-	close func() error // stops the sidecar HTTP signaling server, if any
+	close func() error                       // stops the sidecar HTTP signaling server, if any
+	packs func(login.IdentityData, net.Addr) // Config.ResourcePacksDone
 }
 
 // Accept blocks until the next connection is established and returns it. An error is returned if the Listener was
@@ -428,7 +437,11 @@ func (l listener) Accept() (session.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return conn.(session.Conn), err
+	c := conn.(*minecraft.Conn)
+	if l.packs != nil {
+		l.packs(c.IdentityData(), c.RemoteAddr())
+	}
+	return c, nil
 }
 
 // Disconnect disconnects a connection from the Listener with a reason.
