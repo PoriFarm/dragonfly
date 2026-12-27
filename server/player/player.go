@@ -1114,6 +1114,11 @@ func (p *Player) HasUIItems() bool {
 	return !p.ui.Empty()
 }
 
+// UIItems returns what MoveItemsToInventory would move.
+func (p *Player) UIItems() []item.Stack {
+	return p.ui.Items()
+}
+
 // MoveItemsToInventory moves items kept in 'temporary' slots, such as the
 // crafting grid of slots in an enchantment table, to the player's inventory.
 // If no space is left for these items, the leftover items are dropped.
@@ -1953,6 +1958,8 @@ func (p *Player) UseItemOnBlock(pos cube.Pos, face cube.Face, clickPos mgl64.Vec
 		p.resendNearbyBlocks(pos, face)
 		return
 	}
+	p.tx.MarkMoved(pos)
+	p.tx.MarkMoved(pos.Side(face))
 	ctx := NewEventContext(p.tx, p)
 	if p.Handler().HandleItemUseOnBlock(ctx, pos, face, clickPos); ctx.Cancelled() {
 		p.resendNearbyBlocks(pos, face)
@@ -2015,6 +2022,7 @@ func (p *Player) UseItemOnEntity(e world.Entity) bool {
 		return false
 	}
 	ctx := NewEventContext(p.tx, p)
+	p.tx.MarkMoved(cube.PosFromVec3(e.Position()))
 	if p.Handler().HandleItemUseOnEntity(ctx, e); ctx.Cancelled() {
 		return false
 	}
@@ -2362,6 +2370,7 @@ func (p *Player) BreakBlock(pos cube.Pos) {
 		p.resendNearbyBlocks(pos)
 		return
 	}
+	p.tx.MarkMoved(pos)
 	held, _ := p.HeldItems()
 	drops := p.drops(held, b)
 
