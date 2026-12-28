@@ -16,23 +16,25 @@ func (c *ClientCacheBlobStatusHandler) Handle(p packet.Packet, s *Session, _ *wo
 
 	resp := &packet.ClientCacheMissResponse{Blobs: make([]protocol.CacheBlob, 0, len(pk.MissHashes))}
 
-	s.blobMu.Lock()
-	for _, hit := range pk.HitHashes {
-		delete(s.blobs, hit)
-		c.resolveBlob(hit, s)
-	}
-	for _, miss := range pk.MissHashes {
-		blob, ok := s.blobs[miss]
-		if !ok {
-			// This is expected to happen sometimes, for example when we send the same block storage or biomes a lot of
-			// times in a short timeframe. There is no need to log this, it'll just cause unnecessary noise that doesn't
-			// actually aid in terms of information.
-			continue
+	func() {
+		s.blobMu.Lock()
+		defer s.blobMu.Unlock()
+		for _, hit := range pk.HitHashes {
+			delete(s.blobs, hit)
+			c.resolveBlob(hit, s)
 		}
-		resp.Blobs = append(resp.Blobs, protocol.CacheBlob{Hash: miss, Payload: blob})
-		c.resolveBlob(miss, s)
-	}
-	s.blobMu.Unlock()
+		for _, miss := range pk.MissHashes {
+			blob, ok := s.blobs[miss]
+			if !ok {
+				// This is expected to happen sometimes, for example when we send the same block storage or biomes a lot of
+				// times in a short timeframe. There is no need to log this, it'll just cause unnecessary noise that doesn't
+				// actually aid in terms of information.
+				continue
+			}
+			resp.Blobs = append(resp.Blobs, protocol.CacheBlob{Hash: miss, Payload: blob})
+			c.resolveBlob(miss, s)
+		}
+	}()
 
 	if len(resp.Blobs) > 0 {
 		s.writePacket(resp)
