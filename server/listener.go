@@ -396,6 +396,9 @@ func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 func logHTTPRequests(log *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Debug("NetherNet HTTP request.", "method", r.Method, "path", r.URL.Path, "raddr", r.RemoteAddr)
+		// A client that keeps the connection would write its next request to a server that has been
+		// restarted since. The handler means to close it, but http.Request.Close does nothing here.
+		w.Header().Set("Connection", "close")
 		next.ServeHTTP(w, r)
 	})
 }
