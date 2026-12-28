@@ -22,7 +22,10 @@ func (b BlockActorDataHandler) Handle(p packet.Packet, s *Session, tx *world.Tx,
 	if id, ok := pk.NBTData["id"]; ok {
 		pos := blockPosFromProtocol(pk.Position)
 		if !canReach(c, pos.Vec3Middle()) {
-			return fmt.Errorf("block at %v is not within reach", pos)
+			// The player may have been moved, or have died, while they were writing: the text is dropped, but that is
+			// no reason to disconnect them.
+			s.refuseBlockEdit(pos, tx, c, "not within reach")
+			return nil
 		}
 		if id == "Sign" {
 			return b.handleSign(pk, pos, s, tx, c)
@@ -43,9 +46,17 @@ func (b BlockActorDataHandler) handleSign(pk *packet.BlockActorData, pos cube.Po
 	if err != nil {
 		return err
 	}
+	if tooLong(frontText, 256) {
+		s.refuseBlockEdit(pos, tx, co, "text too long")
+		return nil
+	}
 	backText, err := b.textFromNBTData(pk.NBTData, false)
 	if err != nil {
 		return err
+	}
+	if tooLong(backText, 256) {
+		s.refuseBlockEdit(pos, tx, co, "text too long")
+		return nil
 	}
 	if err := co.EditSign(pos, frontText, backText); err != nil {
 		return err
@@ -81,15 +92,26 @@ func (b BlockActorDataHandler) textFromNBTData(data map[string]any, frontSide bo
 		return "", fmt.Errorf("sign block actor data 'Text' tag was not a string for side %s: %#v", side, pkText)
 	}
 
-	// Verify that the text was valid. It must be valid UTF8 and not more than 100 characters long.
+	// Verify that the text was valid UTF8. Its length is checked by the caller.
 	text = strings.TrimRight(text, "\n")
-	if len(text) > 256 {
-		return "", fmt.Errorf("sign block actor data text was longer than 256 characters for side %s", side)
-	}
 	if !utf8.ValidString(text) {
 		return "", fmt.Errorf("sign block actor data text was not valid UTF8 for side %s", side)
 	}
 	return text, nil
+}
+
+// tooLong says whether text has more than n characters. Bytes would allow Korean only a third of what English gets.
+func tooLong(text string, n int) bool {
+	return len(text) > n && utf8.RuneCountInString(text) > n
+}
+
+// refuseBlockEdit drops an edit of the block at pos and shows the client the block as it is. Only a block near the
+// player is sent, so that a client cannot have chunks loaded anywhere it names.
+func (s *Session) refuseBlockEdit(pos cube.Pos, tx *world.Tx, c Controllable, why string) {
+	s.conf.Log.Debug("block edit refused", "pos", pos.String(), "reason", why)
+	if d := pos.Vec3Middle().Sub(c.Position()); d.Len() <= 32 && !pos.OutOfBounds(tx.Range()) {
+		s.ViewBlockUpdate(pos, tx.Block(pos), 0)
+	}
 }
 
 // canReach checks if a player can reach a position with its current range. The range depends on if the player
