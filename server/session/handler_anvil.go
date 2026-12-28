@@ -46,6 +46,15 @@ func (h *ItemStackRequestHandler) handleCraftRecipeOptional(a *protocol.CraftRec
 		Container: protocol.FullContainerName{ContainerID: protocol.ContainerAnvilMaterial},
 		Slot:      anvilMaterialSlot,
 	}, s, tx)
+	if guard, ok := co.(interface {
+		AllowMerge(item.Stack, item.Stack) bool
+	}); ok && !input.Empty() && !material.Empty() && !guard.AllowMerge(input, material) {
+		return fmt.Errorf("merge cancelled by player handler")
+	}
+	if n, ok := input.Item().(interface{ NoNewEnchantments() bool }); ok && n.NoNewEnchantments() && !material.Empty() {
+		// Before anything is taken: the items, the levels and the anvil stay as they are.
+		return fmt.Errorf("item takes no new enchantments")
+	}
 	result := input
 
 	// The sum of the input's anvil cost as well as the material's anvil cost.
