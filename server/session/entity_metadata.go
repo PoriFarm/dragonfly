@@ -47,7 +47,7 @@ func (s *Session) addSpecificMetadata(e any, m protocol.EntityMetadata) {
 	if r, ok := e.(seatedRider); ok {
 		if seat, riding := r.SeatOffset(); riding {
 			m.SetFlag(protocol.EntityDataKeyFlags, protocol.EntityDataFlagRiding)
-			m[protocol.EntityDataKeySeatOffset] = vec64To32(seat)
+			m[protocol.EntityDataKeySeatOffset] = vec64To32(s.localSeat(r, seat))
 		}
 	}
 	if sn, ok := e.(sneaker); ok && sn.Sneaking() {
@@ -242,6 +242,24 @@ func writeNameTagMetadata(m protocol.EntityMetadata, nameTag string, alwaysShow 
 
 type sneaker interface {
 	Sneaking() bool
+}
+
+// localSeat is seat, a place in the world's directions, in those of the entity r sits on: the client turns a
+// seat with the entity.
+func (s *Session) localSeat(r seatedRider, seat mgl64.Vec3) mgl64.Vec3 {
+	h, ok := r.Mounted()
+	if p, isEntity := r.(interface{ Tx() *world.Tx }); ok && isEntity && (seat[0] != 0 || seat[2] != 0) {
+		if ridden, ok := h.Entity(p.Tx()); ok {
+			return turnSeat(seat, ridden.Rotation().Yaw())
+		}
+	}
+	return seat
+}
+
+// turnSeat turns seat back by yaw degrees.
+func turnSeat(seat mgl64.Vec3, yaw float64) mgl64.Vec3 {
+	sin, cos := math.Sincos(yaw * math.Pi / 180)
+	return mgl64.Vec3{seat[0]*cos + seat[2]*sin, seat[1], seat[2]*cos - seat[0]*sin}
 }
 
 // seatedRider is an entity that may sit on another entity (player.Player).
