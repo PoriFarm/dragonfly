@@ -207,7 +207,9 @@ func (w *World) handleTransactions() {
 	for {
 		select {
 		case tx := <-w.queue:
+			began := time.Now()
 			tx.Run(w)
+			stallTook(w, began)
 		case <-w.queueClosing:
 			w.queueing.Done()
 			return
