@@ -491,7 +491,7 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 	// has saved, so the new one loads current data.
 	if !srv.replaceSession(ctx, id) {
 		_ = l.Disconnect(conn, "Already logged in.")
-		srv.conf.Log.Debug("spawn failed: already logged in", "raddr", conn.RemoteAddr())
+		srv.conf.Log.Info("spawn failed: already logged in", "raddr", conn.RemoteAddr())
 		return
 	}
 	// What is loaded below is only good for as long as nobody else of this account played: of several logins
@@ -532,13 +532,13 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 	if err := conn.StartGameContext(ctx, data); err != nil {
 		_ = l.Disconnect(conn, "Connection timeout.")
 
-		srv.conf.Log.Debug("spawn failed: "+err.Error(), "raddr", conn.RemoteAddr())
+		srv.conf.Log.Info("spawn failed: "+err.Error(), "raddr", conn.RemoteAddr())
 		return
 	}
 	if _, ok := srv.Player(id); ok || !srv.lastLogin(id, login) {
 		// Another session of this player got in while this one was starting.
 		_ = l.Disconnect(conn, "Already logged in.")
-		srv.conf.Log.Debug("spawn failed: already logged in", "raddr", conn.RemoteAddr())
+		srv.conf.Log.Info("spawn failed: already logged in", "raddr", conn.RemoteAddr())
 		return
 	}
 	_ = conn.WritePacket(&packet.ItemRegistry{Items: srv.customItems, PreparedItems: srv.lists.customItems})
