@@ -45,6 +45,12 @@ func (h *ItemStackRequestHandler) handleGrindstoneCraft(s *Session, tx *world.Tx
 		return fmt.Errorf("input item(s) are not single items")
 	}
 
+	if guard, ok := c.(interface {
+		AllowMerge(item.Stack, item.Stack) bool
+	}); ok && !firstInput.Empty() && !secondInput.Empty() && !guard.AllowMerge(firstInput, secondInput) {
+		return fmt.Errorf("merge cancelled by player handler")
+	}
+
 	resultStack := nonZeroItem(firstInput, secondInput)
 	if !firstInput.Empty() && !secondInput.Empty() {
 		name, meta := firstInput.Item().EncodeItem()
@@ -67,9 +73,12 @@ func (h *ItemStackRequestHandler) handleGrindstoneCraft(s *Session, tx *world.Tx
 		resultStack = resultStack.WithDurability(firstDurability + secondDurability + maxDurability*5/100)
 	}
 
-	for _, o := range entity.NewExperienceOrbs(entity.EyePosition(c), experienceFromEnchantments(resultStack)) {
-		tx.AddEntity(o)
-	}
+	h.after = append(h.after, func() error {
+		for _, o := range entity.NewExperienceOrbs(entity.EyePosition(c), experienceFromEnchantments(resultStack)) {
+			tx.AddEntity(o)
+		}
+		return nil
+	})
 
 	h.setItemInSlot(protocol.StackRequestSlotInfo{
 		Container: protocol.FullContainerName{ContainerID: protocol.ContainerGrindstoneInput},
