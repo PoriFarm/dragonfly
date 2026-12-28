@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	rtdebug "runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -100,6 +101,7 @@ type Session struct {
 	moving            bool
 
 	lastChunkPos world.ChunkPos
+	arrival      arrivalWatch
 
 	recipes map[uint32]recipe.Recipe
 
@@ -351,15 +353,17 @@ func (s *Session) Close(tx *world.Tx, c Controllable) {
 // close closes the session, which in turn closes the controllable and the connection that the session
 // manages.
 func (s *Session) close(tx *world.Tx, c Controllable) {
+	// This runs once only, so a step that panics must not keep the ones after it from running: HandleStop saves
+	// the player, and a player that is never removed could not join again.
 	if tx != nil {
-		c.MoveItemsToInventory()
-		s.closeCurrentContainer(tx, false)
+		s.closeStep("move items", c.MoveItemsToInventory)
+		s.closeStep("close container", func() { s.closeCurrentContainer(tx, false) })
 	}
 	if s.viewLayer != nil {
 		_ = s.viewLayer.Close()
 	}
 
-	s.conf.HandleStop(tx, c)
+	s.closeStep("stop", func() { s.conf.HandleStop(tx, c) })
 
 	// Clear the inventories so that they no longer hold references to the connection.
 	_ = s.inv.Close()
@@ -367,19 +371,23 @@ func (s *Session) close(tx *world.Tx, c Controllable) {
 	_ = s.armour.Close()
 
 	if tx != nil {
-		s.chunkLoader.Close(tx)
+		s.closeStep("close chunk loader", func() { s.chunkLoader.Close(tx) })
 	}
 
-	if !s.conf.QuitMessage.Zero() {
-		chat.Global.Writet(s.conf.QuitMessage, s.conn.IdentityData().DisplayName)
-	}
+	s.closeStep("quit message", func() {
+		if !s.conf.QuitMessage.Zero() {
+			chat.Global.Writet(s.conf.QuitMessage, s.conn.IdentityData().DisplayName)
+		}
+	})
 	chat.Global.Unsubscribe(c)
 
 	// Note: Be aware of where RemoveEntity is called. This must not be done too
 	// early.
 	if tx != nil {
-		tx.RemoveEntity(c)
-		_ = s.ent.Close()
+		s.closeStep("remove entity", func() {
+			tx.RemoveEntity(c)
+			_ = s.ent.Close()
+		})
 	}
 
 	// This should always be called last due to the timing of the removal of
@@ -389,6 +397,16 @@ func (s *Session) close(tx *world.Tx, c Controllable) {
 	clear(s.entityRuntimeIDs)
 	clear(s.entities)
 	s.entityMutex.Unlock()
+}
+
+// closeStep runs a step of close, logging a panic instead of passing it on.
+func (s *Session) closeStep(what string, f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.conf.Log.Error("close session panicked", "step", what, "panic", r, "stack", string(rtdebug.Stack()))
+		}
+	}()
+	f()
 }
 
 // CloseConnection closes the underlying connection of the session so that the session ends up being closed
@@ -436,13 +454,24 @@ func (s *Session) ClientData() login.ClientData {
 func (s *Session) handlePacketSafely(pk packet.Packet) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			s.conf.Log.Error("process packet panicked", "packet", fmt.Sprintf("%T", pk), "panic", r)
+			s.conf.Log.Error("process packet panicked", "packet", fmt.Sprintf("%T", pk), "panic", r, "stack", string(rtdebug.Stack()))
 			err = fmt.Errorf("process packet %T: panic: %v", pk, r)
 		}
 	}()
 	return s.withControllable(context.Background(), func(tx *world.Tx, c Controllable) error {
 		return s.handlePacket(pk, tx, c)
 	})
+}
+
+// withControllableSafely is withControllable for the goroutines of the session: a panic in f, which the world has
+// already logged with its stack, is returned as an error instead of ending the process.
+func (s *Session) withControllableSafely(what string, f func(tx *world.Tx, c Controllable) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%s: panic: %v", what, r)
+		}
+	}()
+	return s.withControllable(context.Background(), f)
 }
 
 // handlePackets continuously handles incoming packets from the connection. It processes them accordingly.
@@ -452,7 +481,8 @@ func (s *Session) handlePackets() {
 		// First close the Controllable. This might lead to a world change
 		// (player might be dead while disconnecting, in which case it will
 		// respawn first).
-		if err := s.withControllable(context.Background(), func(_ *world.Tx, c Controllable) error {
+		// Each step runs even if the one before it panicked: the second one saves the player.
+		if err := s.withControllableSafely("close controllable", func(_ *world.Tx, c Controllable) error {
 			_ = c.Close()
 			return nil
 		}); err != nil && !sessionOwnerStopped(err) {
@@ -460,7 +490,7 @@ func (s *Session) handlePackets() {
 		}
 		// Because the player might no longer be in the same world after
 		// closing, we create a new transaction
-		if err := s.withControllable(context.Background(), func(tx *world.Tx, c Controllable) error {
+		if err := s.withControllableSafely("close session", func(tx *world.Tx, c Controllable) error {
 			s.Close(tx, c)
 			return nil
 		}); err != nil && !sessionOwnerStopped(err) {
@@ -496,13 +526,14 @@ func (s *Session) background() {
 		i          int
 	)
 
-	if err := s.withControllable(context.Background(), func(_ *world.Tx, c Controllable) error {
+	if err := s.withControllableSafely("prepare command updates", func(_ *world.Tx, c Controllable) error {
 		r = s.sendAvailableCommands(c, softEnums)
 		enums, enumValues = s.enums(c)
 		return nil
 	}); err != nil {
 		if !sessionOwnerStopped(err) {
 			s.conf.Log.Debug("prepare command updates: " + err.Error())
+			s.CloseConnection() // without this goroutine the player would see no chunks
 		}
 		return
 	}
@@ -512,7 +543,7 @@ func (s *Session) background() {
 	for {
 		select {
 		case <-t.C:
-			if err := s.withControllable(context.Background(), func(tx *world.Tx, c Controllable) error {
+			if err := s.withControllableSafely("update session background", func(tx *world.Tx, c Controllable) error {
 				if i++; i%20 == 0 {
 					// Enum resending happens relatively often and frequent updates are more important than with full
 					// command changes. Those are generally only related to permission changes, which doesn't happen often.
@@ -529,6 +560,7 @@ func (s *Session) background() {
 			}); err != nil {
 				if !sessionOwnerStopped(err) {
 					s.conf.Log.Debug("update session background: " + err.Error())
+					s.CloseConnection()
 				}
 				return
 			}
@@ -538,7 +570,7 @@ func (s *Session) background() {
 	}
 }
 
-// sendChunks sends the next up to 4 chunks to the connection. What chunks are loaded depends on the connection of
+// sendChunks sends the next few chunks to the connection. What chunks are loaded depends on the connection of
 // the chunk loader and the chunks that were previously loaded.
 func (s *Session) sendChunks(tx *world.Tx, c Controllable) {
 	var worldSwitched bool
@@ -557,12 +589,21 @@ func (s *Session) sendChunks(tx *world.Tx, c Controllable) {
 		})
 	}
 
+	now := time.Now()
+	if s.arrival.move(columnOf(pos), worldSwitched, now) {
+		s.arrival.have(func(pos world.ChunkPos) bool { _, ok := s.chunkLoader.Chunk(pos); return ok })
+	}
+	queued, loading := 0, 0
+	if s.arrival.watching() {
+		queued, loading = s.chunkLoader.Near(arrivalRadius)
+	}
 	s.blobMu.Lock()
-	const maxChunkTransactions = 8
-	toLoad := maxChunkTransactions - len(s.openChunkTransactions)
+	toLoad, arrived := s.arrival.tick(queued, loading, len(s.openChunkTransactions), now)
 	s.blobMu.Unlock()
-	if toLoad > 4 {
-		toLoad = 4
+	if arrived != nil {
+		if r, ok := c.(interface{ TerrainArrived(Arrival) }); ok {
+			r.TerrainArrived(*arrived)
+		}
 	}
 	s.chunkLoader.Load(tx, toLoad)
 }
