@@ -395,7 +395,8 @@ func TestPortalTravelClosesHandleWhenBothWorldsClose(t *testing.T) {
 	}
 }
 
-func TestPortalTravelRethrowsDestinationPanic(t *testing.T) {
+// A handler that panics on arrival does not end the server or lose the entity.
+func TestPortalTravelSurvivesDestinationPanic(t *testing.T) {
 	source := world.Config{Synchronous: true}.New()
 	destination := world.Config{Dim: world.Nether, Synchronous: true}.New()
 	t.Cleanup(func() {
@@ -413,14 +414,14 @@ func TestPortalTravelRethrowsDestinationPanic(t *testing.T) {
 		}
 	})
 
-	defer func() {
-		if recovered := recover(); recovered != "spawn panic" {
-			t.Fatalf("transfer panic = %v, want spawn panic", recovered)
-		}
-	}()
 	tc := NewPortalTravelComputer()
 	tc.CreatePortal = true
 	tc.transfer(handle, source, destination, origin, cube.Pos{10, 64, 10}, world.Overworld, world.Nether)
+	mustDo(t, destination, func(tx *world.Tx) {
+		if _, ok := handle.Entity(tx); !ok {
+			t.Fatal("the entity did not arrive")
+		}
+	})
 }
 
 func TestFallingBlockDoesNotTravelThroughPortal(t *testing.T) {
