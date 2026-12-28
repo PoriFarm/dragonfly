@@ -154,6 +154,7 @@ func (conf Config) New() *World {
 		scheduledUpdates: newScheduledTickQueue(s.CurrentTick),
 		redstone:         newRedstoneEngine(s.CurrentTick),
 		entities:         make(map[*EntityHandle]ChunkPos),
+		players:          make(map[*EntityHandle]struct{}),
 		viewers:          make(map[*Loader]Viewer),
 		chunks:           make(map[ChunkPos]*Column),
 		chunkRequests:    make(map[ChunkPos]*chunkRequest),
