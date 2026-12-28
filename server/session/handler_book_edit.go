@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"github.com/df-mc/dragonfly/server/item"
 	"github.com/df-mc/dragonfly/server/world"
+	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
+	"unicode/utf8"
 )
 
 // BookEditHandler handles the BookEdit packet.
@@ -14,21 +16,31 @@ type BookEditHandler struct{}
 func (b BookEditHandler) Handle(p packet.Packet, s *Session, _ *world.Tx, _ Controllable) error {
 	pk := p.(*packet.BookEdit)
 
+	// refuse drops an edit that no longer fits, such as of a book moved or taken while its owner was writing, and
+	// shows the client the slot as it is.
+	refuse := func(why string) error {
+		s.conf.Log.Debug("book edit refused", "slot", pk.InventorySlot, "reason", why)
+		if it, err := s.inv.Item(int(pk.InventorySlot)); err == nil {
+			s.sendItem(it, int(pk.InventorySlot), protocol.WindowIDInventory)
+		}
+		return nil
+	}
+
 	it, err := s.inv.Item(int(pk.InventorySlot))
 	if err != nil {
 		return fmt.Errorf("invalid inventory slot index %v", pk.InventorySlot)
 	}
 	book, ok := it.Item().(item.BookAndQuill)
 	if !ok {
-		return fmt.Errorf("inventory slot %v does not contain a writable book", pk.InventorySlot)
+		return refuse("no writable book")
 	}
 
 	page := int(pk.PageNumber)
 	if page >= 50 || page < 0 {
-		return fmt.Errorf("page number %v is out of bounds", pk.PageNumber)
+		return refuse("page out of bounds")
 	}
-	if len(pk.Text) > 256 {
-		return fmt.Errorf("text can not be longer than 256 bytes")
+	if tooLong(pk.Text, 256) || !utf8.ValidString(pk.Text) {
+		return refuse("text too long or not UTF8")
 	}
 
 	slot := int(pk.InventorySlot)
@@ -37,14 +49,14 @@ func (b BookEditHandler) Handle(p packet.Packet, s *Session, _ *world.Tx, _ Cont
 		book = book.SetPage(page, pk.Text)
 	case packet.BookActionAddPage:
 		if len(book.Pages) >= 50 {
-			return fmt.Errorf("unable to add page beyond 50")
+			return refuse("50 pages already")
 		}
 		if page >= len(book.Pages) && page <= len(book.Pages)+2 {
 			book = book.SetPage(page, "")
 			break
 		}
 		if _, ok := book.Page(page); !ok {
-			return fmt.Errorf("unable to insert page at %v", pk.PageNumber)
+			return refuse("page beyond the last")
 		}
 		book = book.InsertPage(page, pk.Text)
 	case packet.BookActionDeletePage:
@@ -56,7 +68,7 @@ func (b BookEditHandler) Handle(p packet.Packet, s *Session, _ *world.Tx, _ Cont
 		book = book.DeletePage(page)
 	case packet.BookActionSwapPages:
 		if pk.SecondaryPageNumber >= 50 {
-			return fmt.Errorf("page number out of bounds")
+			return refuse("page out of bounds")
 		}
 		_, ok := book.Page(page)
 		_, ok2 := book.Page(int(pk.SecondaryPageNumber))
