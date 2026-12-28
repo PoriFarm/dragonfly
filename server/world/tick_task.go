@@ -21,6 +21,6 @@ func (w *World) runPluginTasks(tx *Tx) {
 	tasks := w.pluginTasks[w.pluginTick]
 	delete(w.pluginTasks, w.pluginTick)
 	for _, f := range tasks {
-		f(tx)
+		w.guard("scheduled plugin task", func() { f(tx) })
 	}
 }
