@@ -35,13 +35,16 @@ func (l *sessionList) Add(s *Session) {
 }
 
 func (l *sessionList) Remove(s *Session, entity world.Entity) {
-	l.mu.Lock()
-	removedFrom := slices.Clone(l.s)
-	for _, other := range l.s {
-		l.unsendSessionFrom(s, other)
-	}
-	l.s = sliceutil.DeleteVal(l.s, s)
-	l.mu.Unlock()
+	var removedFrom []*Session
+	func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		removedFrom = slices.Clone(l.s)
+		l.s = sliceutil.DeleteVal(l.s, s)
+		for _, other := range removedFrom {
+			l.unsendSessionFrom(s, other)
+		}
+	}()
 
 	if entity == nil {
 		return
