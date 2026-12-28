@@ -168,8 +168,12 @@ func (b *brewer) setFuel(fuel, maxFuel int32) {
 
 // tickBrewing ticks the brewer, ensuring the necessary items exist in the brewer, and then processing all inputted
 // items for the necessary duration.
+// Its items change after the unlock, whichever way this returns, as in tickSmelting.
 func (b *brewer) tickBrewing(block string, pos cube.Pos, tx *world.Tx) {
+	var changes slotChanges
+	defer changes.apply(b.inventory)
 	b.mu.Lock()
+	defer b.mu.Unlock()
 
 	// Get each item in the brewer. We don't need to validate errors here since we know the bounds of the brewer.
 	left, _ := b.inventory.Item(1)
@@ -186,7 +190,7 @@ func (b *brewer) tickBrewing(block string, pos cube.Pos, tx *world.Tx) {
 	fuel, _ := b.inventory.Item(4)
 
 	if _, ok := fuel.Item().(item.BlazePowder); ok && b.fuelAmount <= 0 {
-		defer b.inventory.SetItem(4, fuel.Grow(-1))
+		changes.set(4, fuel.Grow(-1))
 		b.fuelAmount, b.fuelTotal = 20, 20
 	}
 
@@ -212,17 +216,17 @@ func (b *brewer) tickBrewing(block string, pos cube.Pos, tx *world.Tx) {
 			if b.duration <= 0 {
 				// Create the output items.
 				if leftAffected {
-					defer b.inventory.SetItem(1, leftOutput[0])
+					changes.set(1, leftOutput[0])
 				}
 				if middleAffected {
-					defer b.inventory.SetItem(2, middleOutput[0])
+					changes.set(2, middleOutput[0])
 				}
 				if rightAffected {
-					defer b.inventory.SetItem(3, rightOutput[0])
+					changes.set(3, rightOutput[0])
 				}
 
 				// Reduce the ingredient by one.
-				defer b.inventory.SetItem(0, ingredient.Grow(-1))
+				changes.set(0, ingredient.Grow(-1))
 				tx.PlaySound(pos.Vec3Centre(), sound.PotionBrewed{})
 
 				// Decrement the fuel, and reset the duration.
@@ -242,6 +246,4 @@ func (b *brewer) tickBrewing(block string, pos cube.Pos, tx *world.Tx) {
 	for v := range b.viewers {
 		v.ViewBrewingUpdate(prevDuration, b.duration, prevFuelAmount, b.fuelAmount, prevFuelTotal, b.fuelTotal)
 	}
-
-	b.mu.Unlock()
 }
