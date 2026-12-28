@@ -32,6 +32,10 @@ type Chunk struct {
 	biomes []*PalettedStorage
 }
 
+// noBiomes is the biome storage that sections of a new chunk share until a biome is set in them. It must never be
+// changed. Most chunks around an island in the void are generated and never get a biome.
+var noBiomes = emptyStorage(0)
+
 // New initialises a new chunk and returns it, so that it may be used.
 // The BlockRegistry passed must be finalized and must correspond to the runtime IDs used in the chunk's storages.
 func New(br BlockRegistry, r cube.Range) *Chunk {
@@ -40,7 +44,7 @@ func New(br BlockRegistry, r cube.Range) *Chunk {
 	air := br.AirRuntimeID()
 	for i := 0; i < n; i++ {
 		sub[i] = NewSubChunk(air)
-		biomes[i] = emptyStorage(0)
+		biomes[i] = noBiomes
 	}
 	return &Chunk{
 		r:                    r,
@@ -69,7 +73,10 @@ func (chunk *Chunk) Clone() *Chunk {
 		clone.sub[i] = sub.Clone()
 	}
 	for i, biomes := range chunk.biomes {
-		clone.biomes[i] = biomes.Clone()
+		if biomes != noBiomes {
+			biomes = biomes.Clone()
+		}
+		clone.biomes[i] = biomes
 	}
 	return clone
 }
@@ -151,7 +158,14 @@ func (chunk *Chunk) Biome(x uint8, y int16, z uint8) uint32 {
 
 // SetBiome sets the biome ID at a specific column in the chunk.
 func (chunk *Chunk) SetBiome(x uint8, y int16, z uint8, biome uint32) {
-	chunk.biomes[chunk.SubIndex(y)].Set(x, uint8(y), z, biome)
+	i := chunk.SubIndex(y)
+	if chunk.biomes[i] == noBiomes {
+		if biome == 0 {
+			return
+		}
+		chunk.biomes[i] = emptyStorage(0)
+	}
+	chunk.biomes[i].Set(x, uint8(y), z, biome)
 }
 
 // SetBiomeSection replaces the biomes of the 16x16x16 section containing block height y.
