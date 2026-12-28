@@ -22,7 +22,7 @@ func (p *Player) Mount(e world.Entity, seat mgl64.Vec3) {
 		p.Dismount()
 	}
 	p.mount, p.seat = e.H(), seat
-	p.teleport(e.Position().Add(seat))
+	p.teleport(e.Position().Add(mountFeet(seat)))
 	p.updateState()
 	for _, v := range p.viewers() {
 		if lv, ok := v.(linkViewer); ok {
@@ -31,7 +31,18 @@ func (p *Player) Mount(e world.Entity, seat mgl64.Vec3) {
 	}
 }
 
-// Dismount makes the player leave the entity it sits on, if any, and stand just above the seat.
+// riderEyes is how high the eyes of a rider are above its feet.
+const riderEyes = 1.62
+
+// mountFeet is where the feet of a player go when it sits down on seat, relative to what it rides. The seat
+// is where the client puts the rider's eyes, but a teleport moves the feet: with the feet sent to the seat
+// the view jumped up by the height of the eyes until the link arrived. They never go below what is ridden.
+func mountFeet(seat mgl64.Vec3) mgl64.Vec3 {
+	return mgl64.Vec3{seat[0], max(min(seat[1], 0), seat[1]-riderEyes), seat[2]}
+}
+
+// Dismount makes the player leave the entity it sits on, if any, and stand just above the seat, or at its foot
+// where its head would be in a block above.
 func (p *Player) Dismount() {
 	h := p.mount
 	if h == nil {
@@ -46,7 +57,11 @@ func (p *Player) Dismount() {
 	}
 	p.updateState()
 	if ok {
-		p.teleport(ridden.Position().Add(mgl64.Vec3{0, 1, 0}))
+		to := ridden.Position().Add(mgl64.Vec3{0, 1, 0})
+		if p.solidAt(to) {
+			to = ridden.Position()
+		}
+		p.teleport(to)
 	}
 }
 
