@@ -175,8 +175,15 @@ func (s *smelter) setDurations(remaining, max, cook time.Duration) {
 
 // tickSmelting ticks the smelter, ensuring the necessary items exist in the furnace, and then processing all inputted
 // items for the necessary duration.
+//
+// The items change after the unlock, because the inventory tells the smelter of it. They do so whichever way this
+// returns: a panic in the middle must neither leave the smelter locked, which would stop the world at its next
+// tick, nor give a product for nothing.
 func (s *smelter) tickSmelting(requirement, decrement time.Duration, lit bool, supported func(item.SmeltInfo) bool) bool {
+	var changes slotChanges
+	defer changes.apply(s.inventory)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	// First keep track of our past durations, since if any of them change, we need to be able to tell they did and then
 	// update the viewers on the change.
@@ -212,11 +219,13 @@ func (s *smelter) tickSmelting(requirement, decrement time.Duration, lit bool, s
 	canSmelt := input.Count() > 0 && (inputInfo.Product.Comparable(product)) && !inputInfo.Product.Empty() && product.Count() < product.MaxCount()
 	if s.remainingDuration <= 0 && canSmelt && fuelInfo.Duration > 0 && fuel.Count() > 0 {
 		s.remainingDuration, s.maxDuration, lit = fuelInfo.Duration, fuelInfo.Duration, true
-		defer s.inventory.SetItem(1, fuelInfo.Residue)
+		changes.set(1, fuelInfo.Residue)
 	}
 
 	// Now we need to process a single stage of fuel loss. First, ensure that we have enough remaining duration.
 	if s.remainingDuration > 0 {
+		// It burns, also if the tick that lit it did not come to change the block.
+		lit = true
 		// Decrement a tick from the remaining fuel duration.
 		s.remainingDuration -= time.Millisecond * 50
 
@@ -229,8 +238,8 @@ func (s *smelter) tickSmelting(requirement, decrement time.Duration, lit bool, s
 			// Check if we've cooked enough to match the requirement.
 			if s.cookDuration >= requirement {
 				// We can now create the product and reduce the input by one.
-				defer s.inventory.SetItem(0, input.Grow(-1))
-				defer s.inventory.SetItem(2, item.NewStack(inputInfo.Product.Item(), product.Count()+inputInfo.Product.Count()))
+				changes.set(0, input.Grow(-1))
+				changes.set(2, item.NewStack(inputInfo.Product.Item(), product.Count()+inputInfo.Product.Count()))
 
 				// Calculate the amount of experience to grant. Round the experience down to the nearest integer.
 				// The remaining XP is a chance to be granted an additional experience point.
@@ -267,6 +276,24 @@ func (s *smelter) tickSmelting(requirement, decrement time.Duration, lit bool, s
 		v.ViewFurnaceUpdate(prevCookDuration, s.cookDuration, prevRemainingDuration, s.remainingDuration, prevMaxDuration, s.maxDuration)
 	}
 
-	s.mu.Unlock()
 	return lit
+}
+
+// slotChanges are items a smelter or brewer puts in its inventory at the end of a tick.
+type slotChanges []slotChange
+
+type slotChange struct {
+	slot int
+	item item.Stack
+}
+
+// set notes that it goes in slot.
+func (c *slotChanges) set(slot int, it item.Stack) { *c = append(*c, slotChange{slot, it}) }
+
+// apply puts all of them in inv, the last first, also those left after one that panics.
+func (c *slotChanges) apply(inv *inventory.Inventory) {
+	for _, ch := range *c {
+		//noinspection GoDeferInLoop
+		defer func() { _ = inv.SetItem(ch.slot, ch.item) }()
+	}
 }
