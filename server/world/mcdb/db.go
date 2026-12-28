@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/chunk"
@@ -363,14 +364,48 @@ func (db *DB) scheduledUpdates(k dbKey) ([]chunk.ScheduledBlockUpdate, int64, er
 // error is returned if storing was unsuccessful.
 func (db *DB) StoreColumn(pos world.ChunkPos, dim world.Dimension, col *chunk.Column) error {
 	k := dbKey{pos: pos, dim: dim}
-	if err := db.storeColumn(k, col); err != nil {
+	if _, err := db.storeColumn(k, col, 0); err != nil {
 		return fmt.Errorf("store column %v (%v): %w", pos, dim, err)
 	}
 	return nil
 }
 
-func (db *DB) storeColumn(k dbKey, col *chunk.Column) error {
+// StoreChangedColumn is StoreColumn, but writes nothing if sum, returned by the last call for the column, still
+// stands for its content.
+func (db *DB) StoreChangedColumn(pos world.ChunkPos, dim world.Dimension, col *chunk.Column, sum uint64) (uint64, error) {
+	sum, err := db.storeColumn(dbKey{pos: pos, dim: dim}, col, sum)
+	if err != nil {
+		return 0, fmt.Errorf("store column %v (%v): %w", pos, dim, err)
+	}
+	return sum, nil
+}
+
+// columnSum stands for everything stored of col. It is 0, for a column to be always written, if it has entities,
+// which are stored apart from their chunk and may be written by another one, or scheduled updates, whose time runs.
+func columnSum(col *chunk.Column, data chunk.SerialisedData) uint64 {
+	if len(col.Entities) > 0 || len(col.ScheduledBlocks) > 0 {
+		return 0
+	}
+	h := xxhash.New()
+	var size [4]byte
+	for _, b := range append(slices.Clip(data.SubChunks), data.Biomes) {
+		binary.LittleEndian.PutUint32(size[:], uint32(len(b)))
+		_, _ = h.Write(size[:])
+		_, _ = h.Write(b)
+	}
+	_, _ = fmt.Fprint(h, col.Chunk.LegacyStates())
+	for _, b := range col.BlockEntities {
+		_, _ = fmt.Fprintf(h, "%v%#v", b.Pos, b.Data) // fmt sorts the keys of maps
+	}
+	return max(h.Sum64(), 1)
+}
+
+func (db *DB) storeColumn(k dbKey, col *chunk.Column, last uint64) (uint64, error) {
 	data := chunk.Encode(col.Chunk, chunk.DiskEncoding)
+	sum := columnSum(col, data)
+	if sum != 0 && sum == last {
+		return sum, nil
+	}
 	n := 8 + len(data.SubChunks) + len(col.Entities)
 	batch := leveldb.MakeBatch(n)
 
@@ -383,7 +418,7 @@ func (db *DB) storeColumn(k dbKey, col *chunk.Column) error {
 	db.storeBlockEntities(batch, k, col.BlockEntities)
 	db.storeScheduledUpdates(batch, k, col.Tick, col.ScheduledBlocks)
 
-	return db.ldb.Write(batch, nil)
+	return sum, db.ldb.Write(batch, nil)
 }
 
 func (db *DB) storeVersion(batch *leveldb.Batch, k dbKey, ver uint8) {
