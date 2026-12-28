@@ -34,6 +34,46 @@ func TakeTickTimes() TickTimes {
 	return out
 }
 
+// StallTime is how long one turn of a World, a tick or anything else it runs, may take before it is kept as a Stall:
+// nobody in that World can do anything meanwhile.
+const StallTime = time.Second
+
+// Stall is one turn of World that took StallTime or longer.
+type Stall struct {
+	World *World
+	Began time.Time
+	Took  time.Duration
+}
+
+// maxStalls is how many a server that does not take them keeps.
+const maxStalls = 256
+
+var stalls struct {
+	mu  sync.Mutex
+	all []Stall
+}
+
+// TakeStalls returns the stalls of every World since the last call and starts over.
+func TakeStalls() []Stall {
+	stalls.mu.Lock()
+	defer stalls.mu.Unlock()
+	out := stalls.all
+	stalls.all = nil
+	return out
+}
+
+func stallTook(w *World, began time.Time) {
+	took := time.Since(began)
+	if took < StallTime {
+		return
+	}
+	stalls.mu.Lock()
+	defer stalls.mu.Unlock()
+	if len(stalls.all) < maxStalls {
+		stalls.all = append(stalls.all, Stall{World: w, Began: began, Took: took})
+	}
+}
+
 // tickTook counts one tick of w. Only a slow one takes the lock, which every World shares.
 func tickTook(w *World, took time.Duration) {
 	t := &tickTimes
