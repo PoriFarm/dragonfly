@@ -104,6 +104,22 @@ func (l *lockedProvider) StoreColumn(pos ChunkPos, dim Dimension, col *chunk.Col
 	return l.p.StoreColumn(pos, dim, col)
 }
 
+// changedColumnStorer is a Provider that leaves out writing a column whose content is what it wrote last. sum
+// stands for that content: the caller passes on what the last call for the column returned, 0 for a column not
+// stored since it was loaded, and gets 0 for one that must be written again the next time whatever happens.
+type changedColumnStorer interface {
+	StoreChangedColumn(pos ChunkPos, dim Dimension, col *chunk.Column, sum uint64) (uint64, error)
+}
+
+func (l *lockedProvider) StoreChangedColumn(pos ChunkPos, dim Dimension, col *chunk.Column, sum uint64) (uint64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if p, ok := l.p.(changedColumnStorer); ok {
+		return p.StoreChangedColumn(pos, dim, col, sum)
+	}
+	return 0, l.p.StoreColumn(pos, dim, col)
+}
+
 func (l *lockedProvider) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
