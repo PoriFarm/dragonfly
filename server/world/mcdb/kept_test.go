@@ -34,6 +34,14 @@ func (d *keptDisk) StoreColumn(pos world.ChunkPos, dim world.Dimension, col *chu
 	return d.DB.StoreColumn(pos, dim, col)
 }
 
+func (d *keptDisk) StoreChangedColumn(pos world.ChunkPos, dim world.Dimension, col *chunk.Column, sum uint64) (uint64, error) {
+	if d.full.Load() {
+		d.failed.Add(1)
+		return 0, errors.New("disk is full")
+	}
+	return d.DB.StoreChangedColumn(pos, dim, col, sum)
+}
+
 func keptOpen(t *testing.T, dir string, conf world.Config) (*world.World, *keptDisk) {
 	t.Helper()
 	db, err := mcdb.Open(dir)
