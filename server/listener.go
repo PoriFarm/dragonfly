@@ -414,6 +414,11 @@ func listenerConfig(conf Config) minecraft.ListenConfig {
 		Compression:            conf.Compression,
 		Allow:                  conf.Allower.Allow,
 	}
+	cfg.JoinFailed = func(addr net.Addr, name string, cause error) {
+		// The player only sees that connecting failed, and ErrorLog below is for debugging: without this line
+		// nothing tells such a join from one that never reached the server.
+		conf.Log.Info("join failed", "raddr", addr, "name", name, "cause", cause)
+	}
 	if conf.ResourcePackSelector != nil {
 		cfg.FetchResourcePacks = func(identity login.IdentityData, _ login.ClientData, current []*resource.Pack) []*resource.Pack {
 			return conf.ResourcePackSelector(identity, current)
