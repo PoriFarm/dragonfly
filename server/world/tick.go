@@ -24,7 +24,11 @@ func (t ticker) tickLoop(w *World) {
 	for {
 		select {
 		case <-tc.C:
-			<-w.exec(t.tick)
+			<-w.exec(func(tx *Tx) {
+				began := time.Now()
+				t.tick(tx)
+				tickTook(w, time.Since(began))
+			})
 		case <-w.closing:
 			// World is being closed: Stop ticking and get rid of a task.
 			w.running.Done()
@@ -51,8 +55,12 @@ func (t ticker) tick(tx *Tx) {
 	w.set.Lock()
 	if s := w.set.Spawn; s[1] > tx.Range()[1] && w.Dimension() == Overworld {
 		// Vanilla will set the spawn position's Y value to max to indicate that
-		// the player should spawn at the highest position in the world.
-		w.set.Spawn[1] = tx.highestObstructingBlock(s[0], s[2]) + 1
+		// the player should spawn at the highest position in the world. This looks
+		// at blocks, so it runs without the lock: a panic would leave it held.
+		w.set.Unlock()
+		y := tx.highestObstructingBlock(s[0], s[2]) + 1
+		w.set.Lock()
+		w.set.Spawn[1] = y
 	}
 	if len(viewers) == 0 && w.set.CurrentTick != 0 && !w.conf.Synchronous {
 		// Don't continue ticking if no viewers are in the world. Synchronous
@@ -98,18 +106,23 @@ func (t ticker) tick(tx *Tx) {
 		w.tickLightning(tx)
 	}
 
-	t.tickEntities(tx, tick)
-	w.scheduledUpdates.tick(tx, tick)
-	t.tickBlocksRandomly(tx, loaders, tick)
-	t.performNeighbourUpdates(tx)
-	w.redstone.tick(tx, tick)
+	w.guard("tick entities", func() { t.tickEntities(tx, tick) })
+	w.guard("scheduled block updates", func() { w.scheduledUpdates.tick(tx, tick) })
+	w.guard("random block ticks", func() { t.tickBlocksRandomly(tx, loaders, tick) })
+	w.guard("neighbour block updates", func() { t.performNeighbourUpdates(tx) })
+	w.guard("redstone", func() { w.redstone.tick(tx, tick) })
 }
 
 // performNeighbourUpdates performs all block updates that came as a result of a neighbouring block being changed.
 func (t ticker) performNeighbourUpdates(tx *Tx) {
-	updates := slices.Clone(tx.World().neighbourUpdates)
-	clear(tx.World().neighbourUpdates)
-	tx.World().neighbourUpdates = tx.World().neighbourUpdates[:0]
+	w := tx.World()
+	updates := w.neighbourUpdates
+	w.neighbourUpdates, w.neighbourSpare = w.neighbourSpare, nil
+	// Building an island or a large edit leaves tens of thousands of updates once. Room for that many is not
+	// kept: 47 open islands held 77 MB of it.
+	if cap(updates) <= 1024 {
+		defer func() { w.neighbourSpare = updates[:0] }()
+	}
 
 	for _, update := range updates {
 		pos, changedNeighbour := update.pos, update.neighbour
@@ -117,11 +130,11 @@ func (t ticker) performNeighbourUpdates(tx *Tx) {
 			continue
 		}
 		if ticker, ok := tx.Block(pos).(NeighbourUpdateTicker); ok {
-			ticker.NeighbourUpdateTick(pos, changedNeighbour, tx)
+			tx.w.guardBlock("neighbour block update", pos, func() { ticker.NeighbourUpdateTick(pos, changedNeighbour, tx) })
 		}
 		if liquid, ok := tx.additionalLiquid(pos); ok {
 			if ticker, ok := liquid.(NeighbourUpdateTicker); ok {
-				ticker.NeighbourUpdateTick(pos, changedNeighbour, tx)
+				tx.w.guardBlock("neighbour block update", pos, func() { ticker.NeighbourUpdateTick(pos, changedNeighbour, tx) })
 			}
 		}
 	}
@@ -188,12 +201,12 @@ func (t ticker) tickBlocksRandomly(tx *Tx, loaders []*Loader, tick int64) {
 
 	for _, pos := range randomBlocks {
 		if rb, ok := tx.Block(pos).(RandomTicker); ok {
-			rb.RandomTick(pos, tx, tx.World().r)
+			tx.w.guardBlock("random block tick", pos, func() { rb.RandomTick(pos, tx, tx.World().r) })
 		}
 	}
 	for _, pos := range blockEntities {
 		if tb, ok := tx.Block(pos).(TickerBlock); ok {
-			tb.Tick(tick, pos, tx)
+			tx.w.guardBlock("block tick", pos, func() { tb.Tick(tick, pos, tx) })
 		}
 	}
 }
@@ -261,9 +274,33 @@ func (t ticker) tickEntities(tx *Tx, tick int64) {
 
 		if tx.World().conf.Synchronous || len(c.viewers) > 0 {
 			if te, ok := e.(TickerEntity); ok {
-				te.Tick(tx, tick)
+				tx.w.tickEntity(tx, te, handle, tick)
 			}
 		}
+	}
+}
+
+// maxTickPanics is the number of ticks in a row an entity may panic in before it is given up on.
+const maxTickPanics = 20
+
+// tickEntity ticks one entity. An entity that panics every tick is no longer ticked, and a player is
+// disconnected, so that joining again gives them a fresh start.
+func (w *World) tickEntity(tx *Tx, te TickerEntity, handle *EntityHandle, tick int64) {
+	if handle.tickPanics >= maxTickPanics {
+		return
+	}
+	if w.guard("entity tick", func() { te.Tick(tx, tick) }) {
+		handle.tickPanics = 0
+		return
+	}
+	if handle.tickPanics++; handle.tickPanics < maxTickPanics {
+		return
+	}
+	w.conf.Log.Error("entity no longer ticked: it panicked every tick", "entity", handle.t.EncodeEntity(), "uuid", handle.id)
+	if p, ok := te.(interface{ Disconnect(msg ...any) }); ok {
+		w.guard("disconnect player", func() {
+			p.Disconnect("처리하는 중에 문제가 생겨 연결을 끊었어요. 다시 접속해 주세요.")
+		})
 	}
 }
 
@@ -327,10 +364,10 @@ func (queue *scheduledTickQueue) tick(tx *Tx, tick int64) {
 		}
 		b := tx.Block(t.pos)
 		if ticker, ok := b.(ScheduledTicker); ok && w.conf.Blocks.BlockHash(b) == t.bhash {
-			ticker.ScheduledTick(t.pos, tx, w.r)
+			w.guardBlock("scheduled block tick", t.pos, func() { ticker.ScheduledTick(t.pos, tx, w.r) })
 		} else if liquid, ok := tx.additionalLiquid(t.pos); ok && w.conf.Blocks.BlockHash(liquid) == t.bhash {
 			if ticker, ok := liquid.(ScheduledTicker); ok {
-				ticker.ScheduledTick(t.pos, tx, w.r)
+				w.guardBlock("scheduled block tick", t.pos, func() { ticker.ScheduledTick(t.pos, tx, w.r) })
 			}
 		}
 	}
