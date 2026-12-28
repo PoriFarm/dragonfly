@@ -93,7 +93,7 @@ func (tx *Tx) SaveMoved() {
 	}
 	for pos, c := range w.chunks {
 		if c.moved {
-			w.storeChunk(pos, c)
+			w.guard("save chunk", func() { w.storeChunk(pos, c) })
 		}
 	}
 }
@@ -455,7 +455,7 @@ type normalTransaction struct {
 // ntx.c.
 func (ntx normalTransaction) Run(w *World) {
 	tx := newTx(w)
-	ntx.f(tx)
+	w.guard("transaction", func() { ntx.f(tx) })
 	tx.close()
 	tx.runDeferred()
 	close(ntx.c)
@@ -477,7 +477,7 @@ func (wtx weakTransaction) Run(w *World) {
 	valid := wtx.valid == nil || wtx.valid()
 	if valid {
 		tx := newTx(w)
-		wtx.f(tx)
+		w.guard("transaction", func() { wtx.f(tx) })
 		tx.close()
 		tx.runDeferred()
 	}
