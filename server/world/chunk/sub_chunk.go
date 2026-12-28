@@ -98,6 +98,9 @@ func (sub *SubChunk) SetBlock(x, y, z byte, layer uint8, block uint32) {
 // SetBlockLight sets the block light value at a specific position in the sub chunk.
 func (sub *SubChunk) SetBlockLight(x, y, z byte, level uint8) {
 	if ptr := &sub.blockLight[0]; ptr == noLightPtr {
+		if level == 0 {
+			return // it is dark already: keep sharing the slice
+		}
 		// Copy the block light as soon as it is changed to create a COW system.
 		sub.blockLight = append([]byte(nil), sub.blockLight...)
 	}
@@ -117,6 +120,11 @@ func (sub *SubChunk) BlockLight(x, y, z byte) uint8 {
 // SetSkyLight sets the skylight value at a specific position in the sub chunk.
 func (sub *SubChunk) SetSkyLight(x, y, z byte, level uint8) {
 	if ptr := &sub.skyLight[0]; ptr == fullLightPtr || ptr == noLightPtr {
+		if (ptr == fullLightPtr && level == 15) || (ptr == noLightPtr && level == 0) {
+			// Nothing changes: keep sharing the slice. An empty chunk is lit fully, but its height map points at
+			// its lowest blocks, which would otherwise cost it a slice of its own.
+			return
+		}
 		// Copy the skylight as soon as it is changed to create a COW system.
 		sub.skyLight = append([]byte(nil), sub.skyLight...)
 	}
