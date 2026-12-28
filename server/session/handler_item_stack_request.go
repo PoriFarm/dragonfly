@@ -11,6 +11,8 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 	"math"
+	"runtime/debug"
+	"slices"
 	"time"
 )
 
@@ -24,6 +26,13 @@ type ItemStackRequestHandler struct {
 
 	pendingResults []item.Stack
 
+	// undo holds every slot the current request changed, once, with what was in it before the request. It goes
+	// by the inventory itself: a slot can be reached through more than one container ID.
+	undo []slotUndo
+	// after holds what the current request does outside the inventories, such as dropping an item. It is done
+	// once all actions of the request succeeded, because it cannot be taken back.
+	after []func() error
+
 	current       time.Time
 	ignoreDestroy bool
 }
@@ -35,11 +44,16 @@ type responseChange struct {
 	timestamp time.Time
 }
 
-// changeInfo holds information on a slot change initiated by an item stack request. It holds both the new and the old
-// item information and is used for reverting and verifying.
+// changeInfo holds the new item information of a slot changed by an item stack request, for the response.
 type changeInfo struct {
-	after  protocol.StackResponseSlotInfo
-	before item.Stack
+	after protocol.StackResponseSlotInfo
+}
+
+// slotUndo is a slot changed by a request: what was in it before, and what the request last put in it.
+type slotUndo struct {
+	inv          *inventory.Inventory
+	slot         int
+	before, last item.Stack
 }
 
 // Handle ...
@@ -75,15 +89,27 @@ func (h *ItemStackRequestHandler) Handle(p packet.Packet, s *Session, tx *world.
 func (h *ItemStackRequestHandler) handleRequest(req protocol.ItemStackRequest, s *Session, tx *world.Tx, c Controllable) (err error) {
 	h.currentRequest = req.RequestID
 	defer func() {
-		if err != nil {
-			h.reject(req.RequestID, s, tx)
-			h.showPressed(req, s, tx)
-			return
+		if r := recover(); r != nil {
+			// The session ends after this (handlePacketSafely) and saves what the inventories hold.
+			h.revert(s)
+			panic(r)
 		}
-		h.resolve(req.RequestID, s)
-		h.ignoreDestroy = false
 	}()
+	if err = h.handleActions(req, s, tx, c); err == nil {
+		err = h.finish()
+	}
+	if err != nil {
+		h.reject(req.RequestID, s, tx)
+		h.showPressed(req, s, tx)
+		return err
+	}
+	h.resolve(req.RequestID, s)
+	h.ignoreDestroy = false
+	return nil
+}
 
+// handleActions runs the actions of a request in order, up to the first that fails.
+func (h *ItemStackRequestHandler) handleActions(req protocol.ItemStackRequest, s *Session, tx *world.Tx, c Controllable) (err error) {
 	for _, action := range req.Actions {
 		switch a := action.(type) {
 		case *protocol.TakeStackRequestAction:
@@ -353,8 +379,28 @@ func (h *ItemStackRequestHandler) handleDrop(a *protocol.DropStackRequestAction,
 		return err
 	}
 
-	n := c.Drop(i.Grow(int(a.Count) - i.Count()))
-	h.setItemInSlot(a.Source, i.Grow(-n), s, tx)
+	dropped, source := i.Grow(int(a.Count)-i.Count()), a.Source
+	h.setItemInSlot(source, i.Grow(-int(a.Count)), s, tx)
+	h.after = append(h.after, func() error {
+		if n := c.Drop(dropped); n < dropped.Count() {
+			return fmt.Errorf("drop of %v was cancelled", dropped)
+		}
+		return nil
+	})
+	return nil
+}
+
+// finish does what the request held back until all its actions succeeded. If the first of it fails nothing has
+// left the inventories yet, and the request is reverted. After that it is too late to revert.
+func (h *ItemStackRequestHandler) finish() error {
+	for len(h.after) > 0 {
+		f := h.after[0]
+		h.after = h.after[1:]
+		if err := f(); err != nil {
+			return err
+		}
+		h.undo = nil
+	}
 	return nil
 }
 
@@ -525,7 +571,14 @@ func (h *ItemStackRequestHandler) setItemInSlot(slot protocol.StackRequestSlotIn
 	}
 
 	before, _ := inv.Item(sl)
+	at := slices.IndexFunc(h.undo, func(u slotUndo) bool { return u.inv == inv && u.slot == sl })
+	if at < 0 {
+		h.undo, at = append(h.undo, slotUndo{inv: inv, slot: sl, before: before}), len(h.undo)
+	}
+	h.undo[at].last = i
 	_ = inv.SetItem(sl, i)
+	// The inventory may hold less than it was given, or refuse it.
+	h.undo[at].last, _ = inv.Item(sl)
 	if s.virtualContainer == nil && s.containerOpened.Load() && inv == s.openedWindow.Load() {
 		tx.MarkMoved(*s.openedPos.Load())
 	}
@@ -541,13 +594,7 @@ func (h *ItemStackRequestHandler) setItemInSlot(slot protocol.StackRequestSlotIn
 	if h.changes[slot.Container.ContainerID] == nil {
 		h.changes[slot.Container.ContainerID] = map[byte]changeInfo{}
 	}
-	if previous, exists := h.changes[slot.Container.ContainerID][slot.Slot]; exists {
-		before = previous.before
-	}
-	h.changes[slot.Container.ContainerID][slot.Slot] = changeInfo{
-		after:  respSlot,
-		before: before,
-	}
+	h.changes[slot.Container.ContainerID][slot.Slot] = changeInfo{after: respSlot}
 
 	if h.responseChanges[h.currentRequest] == nil {
 		h.responseChanges[h.currentRequest] = map[*inventory.Inventory]map[byte]responseChange{}
@@ -581,7 +628,7 @@ func (h *ItemStackRequestHandler) resolve(id int32, s *Session) {
 	}}})
 
 	h.changes = map[byte]map[byte]changeInfo{}
-	h.pendingResults = nil
+	h.pendingResults, h.undo, h.after = nil, nil, nil
 }
 
 // reject rejects the item stack request sent by the client so that it is reverted client-side.
@@ -593,16 +640,45 @@ func (h *ItemStackRequestHandler) reject(id int32, s *Session, tx *world.Tx) {
 		}},
 	})
 
-	// Revert changes that we already made for valid actions.
-	for container, slots := range h.changes {
-		for slot, info := range slots {
-			inv, _ := s.invByID(int32(container), tx)
-			_ = inv.SetItem(int(slot), info.before)
+	h.revert(s)
+}
+
+// revert puts back what was in the slots before the current request. If a slot no longer holds what the request
+// put there, something else (a menu paying out, for example) took or gave items in between: what is there now is
+// right, putting the old items back would copy them.
+func (h *ItemStackRequestHandler) revert(s *Session) {
+	undo := h.undo
+	h.changes = map[byte]map[byte]changeInfo{}
+	h.pendingResults, h.undo, h.after, h.ignoreDestroy = nil, nil, nil, false
+
+	for _, u := range undo {
+		if now, err := u.inv.Item(u.slot); err != nil || !sameStack(now, u.last) {
+			s.conf.Log.Warn("item stack request not reverted: its slots changed since", "slot", u.slot)
+			for _, u := range undo {
+				now, _ := u.inv.Item(u.slot)
+				h.restore(s, u, now)
+			}
+			return
 		}
 	}
+	for _, u := range undo {
+		h.restore(s, u, u.before)
+	}
+}
 
-	h.changes = map[byte]map[byte]changeInfo{}
-	h.pendingResults = nil
+// restore sets one slot. A panic in what follows a slot change does not keep the other slots from being set.
+func (h *ItemStackRequestHandler) restore(s *Session, u slotUndo, it item.Stack) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.conf.Log.Error("revert item stack request panicked", "slot", u.slot, "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	_ = u.inv.SetItem(u.slot, it)
+}
+
+// sameStack reports whether a and b are the same items. An empty stack only equals an empty stack.
+func sameStack(a, b item.Stack) bool {
+	return a.Empty() == b.Empty() && (a.Empty() || a.Equal(b))
 }
 
 // call uses an event.Context, slot and item.Stack to call the event handler function passed. An error is returned if
