@@ -66,6 +66,9 @@ type EntityHandle struct {
 
 	data EntityData
 
+	// tickPanics counts the ticks in a row the entity panicked in (World.tickEntity).
+	tickPanics int
+
 	// TODO Handler? Handle world change here?
 }
 
@@ -504,6 +507,9 @@ type EntityRegistryConfig struct {
 	Snowball           func(opts EntitySpawnOpts, owner Entity) *EntityHandle
 	SplashPotion       func(opts EntitySpawnOpts, t any, owner Entity) *EntityHandle
 	Lightning          func(opts EntitySpawnOpts) *EntityHandle
+	// Removed optionally reports whether name is an entity type that was taken out on purpose. One that is still
+	// in a saved chunk is left out with a line of information in place of an error.
+	Removed func(name string) bool
 }
 
 // ArrowSpawnConfig holds the options used to spawn an arrow entity.
