@@ -73,6 +73,9 @@ type World struct {
 	// that the Entity was in. These are tracked so that a call to RemoveEntity
 	// can find the correct Entity.
 	entities map[*EntityHandle]ChunkPos
+	// players holds those of entities that are players, so that looking for one does not go through
+	// every entity of the World.
+	players map[*EntityHandle]struct{}
 
 	r *rand.Rand
 
@@ -85,9 +88,12 @@ type World struct {
 	// redstoneRuntimeIDs caches whether each block runtime ID takes part in redstone (redstoneNearby).
 	redstoneRuntimeIDs map[uint32]bool
 	neighbourUpdates   []neighbourUpdate
+	neighbourSpare     []neighbourUpdate // empty, reused by the next tick
 
 	viewerMu sync.Mutex
 	viewers  map[*Loader]Viewer
+
+	panics panicLog
 }
 
 // transaction is a type that may be added to the transaction queue of a World.
@@ -160,7 +166,7 @@ func (w *World) weakExec(valid func() bool, cond *sync.Cond, f execFunc, allowCl
 			// relock it, e.g. through RemoveEntity.
 			cond.L.Unlock()
 			tx := newTx(w)
-			f(tx)
+			w.guard("transaction", func() { f(tx) })
 			tx.close()
 			tx.runDeferred()
 			cond.L.Lock()
@@ -884,7 +890,7 @@ func (w *World) addEntity(tx *Tx, handle *EntityHandle) Entity {
 func (w *World) addEntityAt(tx *Tx, handle *EntityHandle, pos mgl64.Vec3) Entity {
 	handle.setAndUnlockWorldAt(w, pos)
 	chunkPos := chunkPosFromVec3(handle.data.Pos)
-	w.entities[handle] = chunkPos
+	w.track(handle, chunkPos)
 
 	c := tx.chunk(chunkPos)
 	c.Entities, c.modified = append(c.Entities, handle), true
@@ -895,7 +901,7 @@ func (w *World) addEntityAt(tx *Tx, handle *EntityHandle, pos mgl64.Vec3) Entity
 		// Show the entity to all viewers in the chunk of the entity.
 		showEntity(e, v)
 	}
-	w.Handler().HandleEntitySpawn(tx, e)
+	w.guard("handle entity spawn", func() { w.Handler().HandleEntitySpawn(tx, e) })
 	handle.markWorldReady(w)
 	return e
 }
@@ -911,7 +917,7 @@ func (w *World) removeEntity(e Entity, tx *Tx) *EntityHandle {
 		// The entity currently isn't in this world.
 		return nil
 	}
-	w.Handler().HandleEntityDespawn(tx, e)
+	w.guard("handle entity despawn", func() { w.Handler().HandleEntityDespawn(tx, e) })
 
 	c := tx.chunk(pos)
 	c.Entities, c.modified = sliceutil.DeleteVal(c.Entities, handle), true
@@ -922,6 +928,7 @@ func (w *World) removeEntity(e Entity, tx *Tx) *EntityHandle {
 		v.HideEntity(e)
 	}
 	delete(w.entities, handle)
+	delete(w.players, handle)
 	handle.unsetAndLockWorld()
 	return handle
 }
@@ -983,13 +990,19 @@ func (w *World) allEntities(tx *Tx) iter.Seq[Entity] {
 // allPlayers returns an iterator that yields all player entities in the World.
 func (w *World) allPlayers(tx *Tx) iter.Seq[Entity] {
 	return func(yield func(Entity) bool) {
-		for e := range w.entities {
-			if e.t.EncodeEntity() == "minecraft:player" {
-				if ent := e.mustEntity(tx); !yield(ent) {
-					return
-				}
+		for e := range w.players {
+			if ent := e.mustEntity(tx); !yield(ent) {
+				return
 			}
 		}
+	}
+}
+
+// track notes that an EntityHandle is in the World, in the chunk at pos.
+func (w *World) track(handle *EntityHandle, pos ChunkPos) {
+	w.entities[handle] = pos
+	if handle.t.EncodeEntity() == "minecraft:player" {
+		w.players[handle] = struct{}{}
 	}
 }
 
@@ -1223,31 +1236,12 @@ func (w *World) save(f func(*Tx, ChunkPos, *Column)) execFunc {
 		}
 		w.conf.Log.Debug("Saving chunks in memory to disk...")
 		for pos, c := range w.chunks {
-			f(tx, pos, c)
+			// One chunk that cannot be saved does not keep the others from being saved.
+			w.guard("save chunk", func() { f(tx, pos, c) })
 		}
 		w.conf.Log.Debug("Updating level.dat values...")
 		w.conf.Provider.SaveSettings(w.set)
 	}
-}
-
-// saveChunk saves a chunk and its entities to disk after compacting the chunk.
-func (w *World) saveChunk(_ *Tx, pos ChunkPos, c *Column) { w.storeChunk(pos, c) }
-
-// storeChunk is saveChunk and reports whether all of the chunk is on disk now.
-func (w *World) storeChunk(pos ChunkPos, c *Column) bool {
-	// What is in a chest, and what an entity holds, changes without the chunk being marked as modified: a chunk
-	// with one of those is always stored.
-	if w.conf.ReadOnly || !c.modified && len(c.BlockEntities) == 0 && !slices.ContainsFunc(c.Entities, savedWithChunk) {
-		c.moved = false
-		return true
-	}
-	c.Compact()
-	if err := w.conf.Provider.StoreColumn(pos, w.conf.Dim, w.columnTo(c, pos)); err != nil {
-		w.conf.Log.Error("save chunk: "+err.Error(), "X", pos[0], "Z", pos[1])
-		return false
-	}
-	c.moved = false
-	return true
 }
 
 // savedWithChunk reports whether e is written to disk with the chunk it is in.
@@ -1256,14 +1250,45 @@ func savedWithChunk(e *EntityHandle) bool {
 	return !ok || transient.SaveWithChunk()
 }
 
+// saveChunk saves a chunk and its entities to disk after compacting the chunk.
+func (w *World) saveChunk(_ *Tx, pos ChunkPos, c *Column) {
+	w.storeChunk(pos, c)
+}
+
+// storeChunk is saveChunk and reports whether all of the chunk is on disk now.
+func (w *World) storeChunk(pos ChunkPos, c *Column) bool {
+	// What is in a chest, and what an entity holds, changes without the chunk being marked as modified: a chunk
+	// with one of those is always compared with what was stored.
+	if w.conf.ReadOnly || !c.modified && len(c.BlockEntities) == 0 && !slices.ContainsFunc(c.Entities, savedWithChunk) {
+		c.moved = false
+		return true
+	}
+	c.Compact()
+	var err error
+	if p, ok := w.conf.Provider.(changedColumnStorer); ok {
+		c.stored, err = p.StoreChangedColumn(pos, w.conf.Dim, w.columnTo(c, pos), c.stored)
+	} else {
+		err = w.conf.Provider.StoreColumn(pos, w.conf.Dim, w.columnTo(c, pos))
+	}
+	if err != nil {
+		c.stored = 0
+		w.conf.Log.Error("save chunk: "+err.Error(), "X", pos[0], "Z", pos[1])
+		return false
+	}
+	c.moved = false
+	return true
+}
+
 // closeChunk saves a chunk and its entities to disk after compacting the chunk.
 // Afterwards, scheduled updates from that chunk are removed and all entities
 // in it are closed.
 func (w *World) closeChunk(tx *Tx, pos ChunkPos, c *Column) {
 	if h, ok := w.Handler().(interface{ HandleChunkUnload(*Tx, ChunkPos) }); ok {
-		h.HandleChunkUnload(tx, pos)
+		w.guard("handle chunk unload", func() { h.HandleChunkUnload(tx, pos) })
 	}
-	if !w.storeChunk(pos, c) && !w.closed.Load() {
+	stored := false
+	w.guard("save chunk", func() { stored = w.storeChunk(pos, c) })
+	if !stored && !w.closed.Load() {
 		return // keep it loaded: what changed in it is nowhere else
 	}
 	w.scheduledUpdates.removeChunk(pos)
@@ -1272,7 +1297,7 @@ func (w *World) closeChunk(tx *Tx, pos ChunkPos, c *Column) {
 	// themselves from the world in their Close method, which can lead to
 	// unexpected conditions.
 	for _, e := range slices.Clone(c.Entities) {
-		_ = e.mustEntity(tx).Close()
+		w.guard("close entity", func() { _ = e.mustEntity(tx).Close() })
 	}
 	clear(c.Entities)
 	delete(w.chunks, pos)
@@ -1298,7 +1323,7 @@ func (w *World) close() {
 	w.scheduleMu.Unlock()
 	<-w.exec(func(tx *Tx) {
 		// Let user code run anything that needs to be finished before closing.
-		w.Handler().HandleClose(tx)
+		w.guard("handle close", func() { w.Handler().HandleClose(tx) })
 		tx.runDeferred()
 		w.Handle(NopHandler{})
 
@@ -1488,7 +1513,7 @@ func (w *World) addChunk(pos ChunkPos, c *chunk.Column) *Column {
 	column := w.columnFrom(c, pos)
 	w.chunks[pos] = column
 	for _, e := range column.Entities {
-		w.entities[e] = pos
+		w.track(e, pos)
 		e.setAndUnlockWorld(w)
 		e.markWorldReady(w)
 	}
@@ -1583,7 +1608,9 @@ func (w *World) beforeSave(tx *Tx) bool {
 	if w.conf.BeforeSave == nil || w.conf.ReadOnly {
 		return true
 	}
-	return w.conf.BeforeSave(tx)
+	ok := false
+	w.guard("before save", func() { ok = w.conf.BeforeSave(tx) })
+	return ok
 }
 
 // closeUnusedChunk closes all chunks currently not in use by any viewer.
@@ -1609,6 +1636,8 @@ type Column struct {
 	// moved is set when a player may have moved items into or out of the chunk since it was last stored, see
 	// Tx.MarkMoved.
 	moved bool
+	// stored stands for what was last written to disk, see changedColumnStorer.
+	stored uint64
 
 	*chunk.Chunk
 	Entities      []*EntityHandle
@@ -1641,6 +1670,7 @@ func (w *World) columnTo(col *Column, pos ChunkPos) *chunk.Column {
 	for pos, be := range col.BlockEntities {
 		c.BlockEntities = append(c.BlockEntities, chunk.BlockEntity{Pos: pos, Data: be.(NBTer).EncodeNBT()})
 	}
+	slices.SortFunc(c.BlockEntities, func(a, b chunk.BlockEntity) int { return slices.Compare(a.Pos[:], b.Pos[:]) })
 	for _, t := range scheduled {
 		c.ScheduledBlocks = append(c.ScheduledBlocks, chunk.ScheduledBlockUpdate{Pos: t.pos, Block: w.conf.Blocks.BlockRuntimeID(t.b), Tick: t.t})
 	}
@@ -1673,6 +1703,10 @@ func (w *World) columnFrom(c *chunk.Column, _ ChunkPos) *Column {
 		}
 		t, ok := w.conf.Entities.Lookup(eid)
 		if !ok {
+			if removed := w.conf.Entities.conf.Removed; removed != nil && removed(eid) {
+				w.conf.Log.Info("read column: removed entity left out", "ID", e.ID, "type", eid)
+				continue
+			}
 			w.conf.Log.Error("read column: unknown entity type", "ID", e.ID, "type", eid)
 			continue
 		}
