@@ -61,6 +61,13 @@ func (p *Player) Dismount() {
 		if p.solidAt(to) {
 			to = ridden.Position()
 		}
+		if d, has := ridden.(interface {
+			DismountSpot(p *Player) (mgl64.Vec3, bool)
+		}); has { // it knows a better place, such as beside a swing
+			if spot, found := d.DismountSpot(p); found {
+				to = spot
+			}
+		}
 		p.teleport(to)
 	}
 }
