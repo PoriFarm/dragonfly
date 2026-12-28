@@ -1,7 +1,6 @@
 package session
 
 import (
-	"fmt"
 	"github.com/df-mc/dragonfly/server/block"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
@@ -11,14 +10,16 @@ import (
 type LecternUpdateHandler struct{}
 
 // Handle ...
-func (LecternUpdateHandler) Handle(p packet.Packet, _ *Session, tx *world.Tx, c Controllable) error {
+func (LecternUpdateHandler) Handle(p packet.Packet, s *Session, tx *world.Tx, c Controllable) error {
 	pk := p.(*packet.LecternUpdate)
 	pos := blockPosFromProtocol(pk.Position)
 	if !canReach(c, pos.Vec3Middle()) {
-		return fmt.Errorf("block at %v is not within reach", pos)
+		s.refuseBlockEdit(pos, tx, c, "not within reach")
+		return nil
 	}
 	if _, ok := tx.Block(pos).(block.Lectern); !ok {
-		return fmt.Errorf("block at %v is not a lectern", pos)
+		s.refuseBlockEdit(pos, tx, c, "no lectern") // broken while it was being read
+		return nil
 	}
 	return c.TurnLecternPage(pos, int(pk.Page))
 }
