@@ -292,7 +292,7 @@ func (s *Session) resendEnums(
 		changed := false
 		if len(valuesBefore) != len(values) {
 			changed = true
-		} else {
+		} else if len(values) > 0 && &valuesBefore[0] != &values[0] { // the same slice needs no look
 			for k, v := range values {
 				if valuesBefore[k] != v {
 					changed = true
