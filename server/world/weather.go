@@ -131,6 +131,26 @@ func (w weather) StopThundering() {
 	}
 }
 
+// SetWeather makes it rain in the World, or not, and keeps it so: the weather cycle is turned off and
+// thunder, also what was saved with the World, is cleared.
+func (w weather) SetWeather(raining bool) {
+	if w.w == nil {
+		return
+	}
+	w.w.set.Lock()
+	defer w.w.set.Unlock()
+	w.w.set.WeatherCycle = false
+	if w.w.set.Raining != raining {
+		w.setRaining(raining, 0)
+	}
+	if w.w.set.Thundering {
+		w.setThunder(false, 0)
+	}
+}
+
+// Raining reports whether it rains in the World.
+func (w weather) Raining() bool { return w.raining() }
+
 // advanceWeather advances the weather counters of the World. Rain and thunder
 // are stopped/started when the rain and thunder times reach 0.
 func (w weather) advanceWeather() {
