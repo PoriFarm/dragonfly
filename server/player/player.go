@@ -104,6 +104,9 @@ type playerData struct {
 
 	lastXPPickup *time.Time
 
+	// fought is when the player last hit something or was hit.
+	fought time.Time
+
 	lastDamage  float64
 	immuneUntil time.Time
 
@@ -446,16 +449,41 @@ func (p *Player) ExecuteCommand(commandLine string) {
 
 	command, ok := cmd.ByAlias(name)
 	if !ok {
-		o := &cmd.Output{}
-		o.Errort(cmd.MessageUnknown, name)
-		p.SendCommandOutput(o)
+		p.unknownCommand(name)
 		return
 	}
 	ctx := NewEventContext(p.tx, p)
 	if p.Handler().HandleCommandExecution(ctx, command, args[1:]); ctx.Cancelled() {
 		return
 	}
+	if len(command.Runnables(p)) == 0 {
+		// Answered as if it were not there, in the same words: the answer must not tell that it exists.
+		p.unknownCommand(name)
+		return
+	}
 	command.Execute(strings.Join(args[1:], " "), p, p.tx)
+}
+
+// unknownCommand tells the player that there is no command called name, in the Handler's words if it has any.
+func (p *Player) unknownCommand(name string) {
+	if h, ok := p.Handler().(interface {
+		HandleUnknownCommand(*Player, string) bool
+	}); ok && h.HandleUnknownCommand(p, name) {
+		return
+	}
+	o := &cmd.Output{}
+	o.Errort(cmd.MessageUnknown, name)
+	p.SendCommandOutput(o)
+}
+
+// TerrainArrived is called by the session once the ground around the player has reached them after they arrived
+// somewhere. It passes the report to the Handler, if that has a use for it.
+func (p *Player) TerrainArrived(a session.Arrival) {
+	if h, ok := p.Handler().(interface {
+		HandleTerrain(*Player, session.Arrival)
+	}); ok {
+		h.HandleTerrain(p, a)
+	}
 }
 
 // Transfer transfers the player to a server at the address passed. If the address could not be resolved, an
@@ -761,6 +789,7 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, bool) {
 	}
 	totalDamage := p.FinalDamageFrom(dmg, src)
 	damageLeft := totalDamage
+	p.fought = time.Now()
 
 	immune := time.Now().Before(p.immuneUntil)
 	if immune {
@@ -2055,6 +2084,7 @@ func (p *Player) AttackEntity(e world.Entity) bool {
 	if isLiving && living.Dead() {
 		return false
 	}
+	p.fought = time.Now()
 
 	var (
 		force, height  = 0.45, 0.3608
@@ -3036,7 +3066,7 @@ func (p *Player) tickAirSupply() {
 		}
 		p.breathing = false
 		p.updateState()
-	} else if !p.breathing && p.airSupplyTicks < p.maxAirSupplyTicks {
+	} else if p.airSupplyTicks < p.maxAirSupplyTicks { // also for one who joined with some missing
 		p.airSupplyTicks = min(p.airSupplyTicks+5, p.maxAirSupplyTicks)
 		p.breathing = p.airSupplyTicks == p.maxAirSupplyTicks
 		p.updateState()
@@ -3142,10 +3172,16 @@ func (p *Player) insideOfWater() bool {
 	return false
 }
 
-// insideOfSolid returns true if the player is inside a solid block.
+// insideOfSolid returns true if the player is inside a solid block. A player that rides never is: what it
+// sits on carries its head there, and it cannot step out by itself.
 func (p *Player) insideOfSolid() bool {
-	pos := cube.PosFromVec3(entity.EyePosition(p))
-	b, box := p.tx.Block(pos), p.handle.Type().BBox(p).Translate(p.Position())
+	return p.mount == nil && p.solidAt(p.Position())
+}
+
+// solidAt returns true if the player would be inside a solid block with its feet at feet.
+func (p *Player) solidAt(feet mgl64.Vec3) bool {
+	pos := cube.PosFromVec3(feet.Add(mgl64.Vec3{0, p.EyeHeight()}))
+	b, box := p.tx.Block(pos), p.handle.Type().BBox(p).Translate(feet)
 
 	_, solid := b.Model().(model.Solid)
 	if !solid {
@@ -3620,7 +3656,8 @@ func (p *Player) quit(msg string) {
 	if p.mount != nil {
 		p.Dismount()
 	}
-	p.h.HandleQuit(p)
+	// A panic in the handler must not keep the player from being saved and removed.
+	p.tx.Guard("handle quit", func() { p.h.HandleQuit(p) })
 	p.h = NopHandler{}
 
 	if s := p.s; s != nil {
