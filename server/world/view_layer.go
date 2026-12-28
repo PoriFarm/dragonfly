@@ -172,15 +172,17 @@ func (v *ViewLayer) remove(entity Entity) bool {
 func (v *ViewLayer) update(entity Entity, update func(*layer)) {
 	handle := entity.H()
 
-	v.mu.Lock()
-	l := v.entities[handle]
-	update(&l)
-	if l.empty() {
-		delete(v.entities, handle)
-	} else {
-		v.entities[handle] = l
-	}
-	v.mu.Unlock()
+	func() {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		l := v.entities[handle]
+		update(&l)
+		if l.empty() {
+			delete(v.entities, handle)
+		} else {
+			v.entities[handle] = l
+		}
+	}()
 
 	v.refresh(entity)
 }
