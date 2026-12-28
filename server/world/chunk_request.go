@@ -1,6 +1,7 @@
 package world
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/df-mc/dragonfly/server/world/chunk"
@@ -50,10 +51,14 @@ func (r *chunkRequest) doImmediate(tx *Tx) *Column {
 // load loads or generates the chunk and hands it back to the world to be
 // added.
 func (r *chunkRequest) load(w *World) {
-	r.col, r.err = w.loadChunk(r.pos)
+	if !w.guard("load chunk", func() { r.col, r.err = w.loadChunk(r.pos) }) {
+		r.col, r.err = nil, errLoadPanicked
+	}
 	close(r.done)
 	w.Do(r.signal)
 }
+
+var errLoadPanicked = errors.New("loading or generating the chunk panicked")
 
 // abort cancels a request that will never be carried out because the world is
 // closing, releasing any callers waiting on it.
