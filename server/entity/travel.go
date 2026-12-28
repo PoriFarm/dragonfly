@@ -222,12 +222,14 @@ func (t *PortalTravelComputer) travelQueued(e Traveller, tx *world.Tx, destinati
 // found and the entity may not create one, the entity is returned to its origin in the source world instead.
 func (t *PortalTravelComputer) transfer(handle *world.EntityHandle, source, destination *world.World, origin mgl64.Vec3, pos cube.Pos, sourceDim, destinationDim world.Dimension) {
 	travelled, err := world.Call(context.Background(), destination, func(tx *world.Tx) (bool, error) {
-		spawn, ok := t.destinationSpawn(tx, sourceDim, pos)
-		if !ok {
+		// This runs in a goroutine of its own, where a panic passed on by Call would end the process.
+		var spawn mgl64.Vec3
+		var ok bool
+		if !tx.Guard("portal travel", func() { spawn, ok = t.destinationSpawn(tx, sourceDim, pos) }) || !ok {
 			return false, nil
 		}
 		if e, ok := tx.AddEntityAt(handle, spawn).(Traveller); ok {
-			t.finishTravel(e, spawn, sourceDim, destinationDim)
+			tx.Guard("finish portal travel", func() { t.finishTravel(e, spawn, sourceDim, destinationDim) })
 		}
 		return true, nil
 	})
