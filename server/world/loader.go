@@ -154,6 +154,23 @@ func (l *Loader) viewChunk(tx *Tx, pos ChunkPos, c *Column) {
 	w.addViewer(tx, c, l)
 }
 
+// Near returns how many chunks within r of the loader's position still wait in its queue, and how many are being loaded.
+func (l *Loader) Near(r int) (queued, loading int) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	for _, pos := range l.loadQueue {
+		if ChunkDistance(pos, l.pos) <= int32(r) {
+			queued++
+		}
+	}
+	for pos := range l.pending {
+		if ChunkDistance(pos, l.pos) <= int32(r) {
+			loading++
+		}
+	}
+	return queued, loading
+}
+
 // Chunk attempts to return a chunk at the given ChunkPos. If the chunk is not loaded, the second return value will
 // be false.
 func (l *Loader) Chunk(pos ChunkPos) (*Column, bool) {
@@ -204,11 +221,11 @@ func (l *Loader) evictUnused(tx *Tx) {
 
 // withinLoadRadius checks if a chunk position is within the Loader's radius.
 func (l *Loader) withinLoadRadius(pos ChunkPos) bool {
-	return chunkDistance(pos, l.pos) <= int32(l.r)
+	return ChunkDistance(pos, l.pos) <= int32(l.r)
 }
 
-// chunkDistance returns the rounded distance between two chunk positions.
-func chunkDistance(a, b ChunkPos) int32 {
+// ChunkDistance returns the rounded distance between two chunk positions.
+func ChunkDistance(a, b ChunkPos) int32 {
 	diffX, diffZ := float64(a[0])-float64(b[0]), float64(a[1])-float64(b[1])
 	return int32(math.Round(math.Sqrt(diffX*diffX + diffZ*diffZ)))
 }
@@ -245,7 +262,7 @@ func (l *Loader) populateLoadQueue() {
 	for x := -r; x <= r; x++ {
 		for z := -r; z <= r; z++ {
 			pos := ChunkPos{x + l.pos[0], z + l.pos[1]}
-			dist := chunkDistance(pos, l.pos)
+			dist := ChunkDistance(pos, l.pos)
 			if dist > r {
 				// The chunk was outside the chunk radius.
 				continue
