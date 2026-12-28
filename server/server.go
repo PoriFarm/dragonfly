@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -50,6 +51,8 @@ type Server struct {
 	customBlocks     []protocol.BlockEntry
 	customItems      []protocol.ItemEntry
 	customDimensions []protocol.DimensionDefinition
+	// lists are the block and item lists as they are sent, the same for every player.
+	lists registryLists
 
 	listeners []Listener
 	incoming  chan incoming
@@ -150,7 +153,10 @@ func (srv *Server) Accept() iter.Seq[*player.Player] {
 
 			ret, err := world.Call(context.Background(), inc.w, func(tx *world.Tx) (bool, error) {
 				p := tx.AddEntity(inc.p.handle).(*player.Player)
-				inc.s.Spawn(p, tx)
+				if !tx.Guard("spawn player", func() { inc.s.Spawn(p, tx) }) {
+					tx.Guard("disconnect player", func() { p.Disconnect("들어오는 중에 문제가 생겼어요. 다시 접속해 주세요.") })
+					return false, nil
+				}
 				return !yield(p), nil
 			})
 			if err != nil {
@@ -381,6 +387,12 @@ func (srv *Server) listen(l Listener) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					srv.conf.Log.Error("player join panicked", "raddr", c.RemoteAddr(), "panic", r, "stack", string(debug.Stack()))
+					_ = c.Close()
+				}
+			}()
 
 			srv.finaliseConn(ctx, c, l)
 		}()
@@ -393,6 +405,7 @@ func (srv *Server) startListening() {
 	srv.makeBlockEntries()
 	srv.makeItemComponents()
 	srv.makeDimensionData()
+	srv.lists = makeRegistryLists(srv.customBlocks, srv.customItems)
 
 	srv.wg.Add(len(srv.listeners))
 	for _, l := range srv.listeners {
@@ -497,6 +510,12 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 	} else {
 		d, w, err = srv.conf.PlayerProvider.Load(id, srv.dimension)
 	}
+	// A provider may refuse the login instead of letting the player in as a new one.
+	if refusal := (interface{ RefuseLogin() string })(nil); errors.As(err, &refusal) {
+		_ = l.Disconnect(conn, refusal.RefuseLogin())
+		srv.conf.Log.Info("spawn refused: "+err.Error(), "uuid", id)
+		return
+	}
 	if err != nil {
 		w = srv.world
 		d.Position = w.Spawn().Vec3Centre()
@@ -522,7 +541,7 @@ func (srv *Server) finaliseConn(ctx context.Context, conn session.Conn, l Listen
 		srv.conf.Log.Debug("spawn failed: already logged in", "raddr", conn.RemoteAddr())
 		return
 	}
-	_ = conn.WritePacket(&packet.ItemRegistry{Items: srv.customItems})
+	_ = conn.WritePacket(&packet.ItemRegistry{Items: srv.customItems, PreparedItems: srv.lists.customItems})
 	srv.conf.Log.Debug("player spawn handshake completed", "raddr", conn.RemoteAddr())
 	srv.incoming <- srv.createPlayer(id, conn, d, w)
 }
@@ -577,8 +596,10 @@ func (srv *Server) defaultGameData() minecraft.GameData {
 		PlayerPermissions: packet.PermissionLevelMember,
 		PlayerPosition:    vec64To32(srv.world.Spawn().Vec3Centre().Add(mgl64.Vec3{0, 1.62})),
 
-		Items:        srv.itemEntries(),
-		CustomBlocks: srv.customBlocks,
+		Items:          srv.lists.items,
+		CustomBlocks:   srv.customBlocks,
+		PreparedItems:  srv.lists.allItems,
+		PreparedBlocks: srv.lists.blocks,
 		GameRules: []protocol.GameRule{
 			{Name: "naturalregeneration", Value: false},
 			{Name: "locatorBar", Value: false},
@@ -801,7 +822,7 @@ func vec64To32(vec3 mgl64.Vec3) mgl32.Vec3 {
 
 // itemEntries loads a list of all custom item entries of the server, ready to
 // be sent in the StartGame packet.
-func (srv *Server) itemEntries() []protocol.ItemEntry {
+func itemEntries(custom []protocol.ItemEntry) []protocol.ItemEntry {
 	entries := make([]protocol.ItemEntry, 0, len(vanillaItems))
 
 	for name, e := range vanillaItems {
@@ -813,8 +834,22 @@ func (srv *Server) itemEntries() []protocol.ItemEntry {
 			Data:           e.Data,
 		})
 	}
-	entries = append(entries, srv.customItems...)
+	entries = append(entries, custom...)
 	return entries
+}
+
+// registryLists holds the block and item lists every player is sent on joining. They only change when blocks
+// or items are registered, which must happen before the server starts listening, so they are written once
+// instead of for every player. What differs between players is elsewhere in the StartGame packet.
+type registryLists struct {
+	items                         []protocol.ItemEntry
+	blocks, allItems, customItems protocol.Prepared
+}
+
+func makeRegistryLists(blocks []protocol.BlockEntry, custom []protocol.ItemEntry) registryLists {
+	l := registryLists{items: itemEntries(custom)}
+	l.blocks, l.allItems, l.customItems = protocol.Prepare(&blocks), protocol.Prepare(&l.items), protocol.Prepare(&custom)
+	return l
 }
 
 var (
