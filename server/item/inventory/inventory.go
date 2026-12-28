@@ -90,19 +90,35 @@ func (inv *Inventory) Item(slot int) (item.Stack, error) {
 // slot, that item will be overwritten.
 // SetItem will return an error if the slot passed is out of range. (0 <= slot < inventory.Size())
 func (inv *Inventory) SetItem(slot int, item item.Stack) error {
+	f, err := inv.setItemLocked(slot, item)
+	if err != nil {
+		return err
+	}
+	f()
+	return nil
+}
+
+// setItemLocked is setItem with the inventory locked meanwhile, also if the validator panics.
+func (inv *Inventory) setItemLocked(slot int, item item.Stack) (func(), error) {
 	inv.mu.Lock()
+	defer inv.mu.Unlock()
 
 	inv.check()
 	if !inv.validSlot(slot) {
-		inv.mu.Unlock()
-		return ErrSlotOutOfRange
+		return nil, ErrSlotOutOfRange
 	}
-	f := inv.setItem(slot, item)
+	return inv.setItem(slot, item), nil
+}
 
-	inv.mu.Unlock()
+// slotChanges are the functions to call for changed slots once the inventory is no longer locked.
+type slotChanges []func()
 
-	f()
-	return nil
+// call calls all of them, the last first, also those left after one that panics.
+func (c *slotChanges) call() {
+	for _, f := range *c {
+		//noinspection GoDeferInLoop
+		defer f()
+	}
 }
 
 // Slots returns the all slots in the inventory as a slice. The index in the slice is the slot of the inventory that a
@@ -187,7 +203,11 @@ func (inv *Inventory) AddItem(it item.Stack) (n int, err error) {
 	first := it.Count()
 	emptySlots := make([]int, 0, 16)
 
+	// The changes are told after the unlock, whichever way this returns.
+	var changes slotChanges
+	defer changes.call()
 	inv.mu.Lock()
+	defer inv.mu.Unlock()
 
 	inv.check()
 	for slot, invIt := range inv.slots {
@@ -201,12 +221,9 @@ func (inv *Inventory) AddItem(it item.Stack) (n int, err error) {
 			// Count stayed the same, meaning this slot either wasn't equal to this stack or was max size.
 			continue
 		}
-		f := inv.setItem(slot, a)
-		//noinspection GoDeferInLoop
-		defer f()
+		changes = append(changes, inv.setItem(slot, a))
 
 		if it = b; it.Empty() {
-			inv.mu.Unlock()
 			// We were able to add the entire stack to existing stacks in the inventory.
 			return first, nil
 		}
@@ -214,17 +231,13 @@ func (inv *Inventory) AddItem(it item.Stack) (n int, err error) {
 	for _, slot := range emptySlots {
 		a, b := it.Grow(-math.MaxInt32).AddStack(it)
 
-		f := inv.setItem(slot, a)
-		//noinspection GoDeferInLoop
-		defer f()
+		changes = append(changes, inv.setItem(slot, a))
 
 		if it = b; it.Empty() {
-			inv.mu.Unlock()
 			// We were able to add the entire stack to empty slots.
 			return first, nil
 		}
 	}
-	inv.mu.Unlock()
 	// We were unable to clear out the entire stack to be added to the inventory: There wasn't enough space.
 	return first - it.Count(), fmt.Errorf("could not add full item stack to inventory")
 }
@@ -241,7 +254,10 @@ func (inv *Inventory) RemoveItem(it item.Stack) error {
 // visited. No items will be deducted from slots if the comparable function returns false.
 // If less than n items were removed, an error is returned.
 func (inv *Inventory) RemoveItemFunc(n int, comparable func(stack item.Stack) bool) error {
+	var changes slotChanges
+	defer changes.call()
 	inv.mu.Lock()
+	defer inv.mu.Unlock()
 	inv.check()
 	for slot, slotIt := range inv.slots {
 		if slotIt.Empty() || !comparable(slotIt) {
@@ -249,21 +265,16 @@ func (inv *Inventory) RemoveItemFunc(n int, comparable func(stack item.Stack) bo
 		}
 		c := slotIt.Count() - n
 
-		var f func()
 		if c <= 0 {
-			f = inv.setItem(slot, item.Stack{})
+			changes = append(changes, inv.setItem(slot, item.Stack{}))
 		} else {
-			f = inv.setItem(slot, slotIt.Grow(-n))
+			changes = append(changes, inv.setItem(slot, slotIt.Grow(-n)))
 		}
-
-		//noinspection GoDeferInLoop
-		defer f()
 
 		if n -= slotIt.Count(); n <= 0 {
 			break
 		}
 	}
-	inv.mu.Unlock()
 
 	if n > 0 {
 		return fmt.Errorf("could not remove all items from the inventory")
@@ -325,7 +336,10 @@ func (inv *Inventory) Empty() bool {
 
 // Clear clears the entire inventory. All non-zero items are returned.
 func (inv *Inventory) Clear() []item.Stack {
+	var changes slotChanges
+	defer changes.call()
 	inv.mu.Lock()
+	defer inv.mu.Unlock()
 
 	inv.check()
 
@@ -333,12 +347,9 @@ func (inv *Inventory) Clear() []item.Stack {
 	for slot, i := range inv.slots {
 		if !i.Empty() {
 			items = append(items, i)
-			f := inv.setItem(slot, item.Stack{})
-			//noinspection GoDeferInLoop
-			defer f()
+			changes = append(changes, inv.setItem(slot, item.Stack{}))
 		}
 	}
-	inv.mu.Unlock()
 
 	return items
 }
