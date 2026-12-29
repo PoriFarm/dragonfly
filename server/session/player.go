@@ -534,7 +534,8 @@ func (s *Session) CloseForm() {
 		return
 	}
 	h.mu.Lock()
-	h.currentID.Add(1) // Supersede any pending UserBusy retry.
+	h.currentID.Add(1)      // Supersede any pending UserBusy retry.
+	h.shownAt = time.Time{} // FormOpen: the client need not answer a form it was told to close.
 	h.mu.Unlock()
 	s.writePacket(&packet.ClientBoundCloseForm{})
 }
