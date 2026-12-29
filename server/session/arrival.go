@@ -39,8 +39,11 @@ type Arrival struct {
 	World bool
 	// Near is the number of chunks watched, Left how many of them the client had not taken in when the watch ended.
 	Near, Left int
-	// First and Sent are when the first and the last of them went out, Taken when the client had answered for all.
-	First, Sent, Taken time.Duration
+	// Had is how many of them the client had before: with all of them, it only looks at them from another place.
+	Had int
+	// First and Sent are when the first and the last of them went out, Taken when the client had asked for the contents
+	// of all and these were sent, Got when it had received them: it answers what was sent after them.
+	First, Sent, Taken, Got time.Duration
 	// The ticks spent waiting before Taken, by what they waited for: the pace of sending (Pace), answers of the
 	// client to earlier chunks (Answers), chunks being read or generated (Loading), and, once all were sent, the
 	// client asking for and taking in their contents (Client).
@@ -53,6 +56,34 @@ const (
 	arrivalShown
 )
 
+// arrivalAhead is the way an arrival faces, and how many chunks of it are watched beyond arrivalRadius.
+type arrivalAhead struct {
+	yaw   float64
+	depth int32
+	until time.Time
+}
+
+// arrivalAcross is how far to either side of that way, in chunks, the ground is watched.
+const arrivalAcross = 2.5
+
+// covers reports whether the chunk at offset (x, z) from the one arrived in lies that way.
+func (a arrivalAhead) covers(x, z int32) bool {
+	sin, cos := math.Sincos(a.yaw * math.Pi / 180)
+	along, across := -sin*float64(x)+cos*float64(z), cos*float64(x)+sin*float64(z)
+	return along > 0 && along <= float64(a.depth) && math.Abs(across) <= arrivalAcross
+}
+
+// ArriveFacing tells the session that the player is about to be moved to where they will face yaw and see for the
+// blocks passed: the ground there is hurried and watched as well. It is forgotten if they do not move soon.
+func (s *Session) ArriveFacing(yaw float64, blocks int) {
+	if s == Nop {
+		return
+	}
+	s.arrival.mu.Lock()
+	defer s.arrival.mu.Unlock()
+	s.arrival.ahead = arrivalAhead{yaw: yaw, depth: int32((blocks + 15) / 16), until: time.Now().Add(arrivalTimeout)}
+}
+
 // arrivalWatch follows one arrival. The zero value watches nothing.
 type arrivalWatch struct {
 	mu      sync.Mutex
@@ -61,6 +92,9 @@ type arrivalWatch struct {
 	column  world.ChunkPos
 	start   time.Time
 	near    map[world.ChunkPos]uint8
+	set     map[world.ChunkPos]struct{} // the keys of near, never changed once made
+	ahead   arrivalAhead
+	token   int64 // of the question the client answers once it has received everything
 	open    []map[uint64]struct{}
 	report  Arrival
 	unsent  int
@@ -81,12 +115,18 @@ func (a *arrivalWatch) move(column world.ChunkPos, switched bool, now time.Time)
 	if !switched && !jumped {
 		return false
 	}
-	a.active, a.start, a.open = true, now, nil
-	a.near = make(map[world.ChunkPos]uint8, 37)
-	for x := int32(-arrivalRadius); x <= arrivalRadius; x++ {
-		for z := int32(-arrivalRadius); z <= arrivalRadius; z++ {
-			if pos := (world.ChunkPos{column[0] + x, column[1] + z}); world.ChunkDistance(pos, column) <= arrivalRadius {
-				a.near[pos] = arrivalWaiting
+	a.active, a.start, a.open, a.token = true, now, nil, 0
+	ahead := a.ahead
+	if a.ahead = (arrivalAhead{}); now.After(ahead.until) {
+		ahead = arrivalAhead{}
+	}
+	a.near, a.set = make(map[world.ChunkPos]uint8, 37), make(map[world.ChunkPos]struct{}, 37)
+	r := max(arrivalRadius, ahead.depth)
+	for x := -r; x <= r; x++ {
+		for z := -r; z <= r; z++ {
+			pos := world.ChunkPos{column[0] + x, column[1] + z}
+			if world.ChunkDistance(pos, column) <= arrivalRadius || ahead.covers(x, z) {
+				a.near[pos], a.set[pos] = arrivalWaiting, struct{}{}
 			}
 		}
 	}
@@ -102,6 +142,25 @@ func (a *arrivalWatch) watching() bool {
 	return a.active
 }
 
+// watched returns the test for the chunks of the arrival under way.
+func (a *arrivalWatch) watched() func(world.ChunkPos) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	set := a.set
+	return func(pos world.ChunkPos) bool { _, ok := set[pos]; return ok }
+}
+
+// answered takes the client's answer to a question of tick: what was sent before it was received.
+func (a *arrivalWatch) answered(timestamp int64, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.active || a.token == 0 || a.report.Got != 0 || !latencyAnswers(timestamp, a.token) {
+		return false
+	}
+	a.report.Got = max(now.Sub(a.start), 1)
+	return true
+}
+
 // have marks a chunk the client already has: a jump may land within sight of where it started.
 func (a *arrivalWatch) have(loaded func(world.ChunkPos) bool) {
 	a.mu.Lock()
@@ -111,6 +170,7 @@ func (a *arrivalWatch) have(loaded func(world.ChunkPos) bool) {
 			a.near[pos] = arrivalShown
 			a.unsent--
 			a.unshown--
+			a.report.Had++
 		}
 	}
 }
@@ -159,14 +219,14 @@ func (a *arrivalWatch) await(transaction map[uint64]struct{}) {
 }
 
 // tick decides how many chunks to load this tick, given how many nearby ones are still queued or being loaded and how
-// many answers the client owes. It returns the finished report once, when there is one. blobMu must be held, as it
-// guards the transactions.
-func (a *arrivalWatch) tick(queued, loading, answers int, now time.Time) (load int, done *Arrival) {
+// many answers the client owes. Once everything went out it returns, once, the token of a question to send the client
+// (0: none), and after the answer the finished report, once. blobMu must be held, as it guards the transactions.
+func (a *arrivalWatch) tick(queued, loading, answers int, now time.Time) (load int, ask int64, done *Arrival) {
 	load = min(maxChunkTransactions-answers, chunksPerTick)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.active {
-		return load, nil
+		return load, 0, nil
 	}
 	open := 0
 	for _, m := range a.open {
@@ -174,15 +234,17 @@ func (a *arrivalWatch) tick(queued, loading, answers int, now time.Time) (load i
 			open++
 		}
 	}
-	if (a.unshown == 0 && open == 0) || now.Sub(a.start) > arrivalTimeout {
+	if a.unshown == 0 && open == 0 && a.token == 0 {
+		a.report.Taken = now.Sub(a.start)
+		a.token = -now.UnixNano()
+		ask = a.token
+	}
+	if a.report.Got != 0 || now.Sub(a.start) > arrivalTimeout {
 		a.active = false
 		a.report.Left = a.unshown
-		if a.unshown == 0 {
-			a.report.Taken = now.Sub(a.start)
-		}
 		report := a.report
-		a.near, a.open = nil, nil
-		return load, &report
+		a.near, a.set, a.open = nil, nil, nil
+		return load, ask, &report
 	}
 	if burst := int(arrivalChunksPerTick.Load()); burst > 0 && queued > 0 {
 		load = max(load, min(queued, burst))
@@ -197,5 +259,5 @@ func (a *arrivalWatch) tick(queued, loading, answers int, now time.Time) (load i
 	case queued == 0:
 		a.report.Client++
 	}
-	return load, nil
+	return load, ask, nil
 }
