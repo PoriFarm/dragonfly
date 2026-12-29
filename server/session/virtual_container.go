@@ -316,6 +316,9 @@ type virtualContainerLatencyHandler struct{}
 
 func (*virtualContainerLatencyHandler) Handle(pk packet.Packet, s *Session, tx *world.Tx, _ Controllable) error {
 	response := pk.(*packet.NetworkStackLatency)
+	if s.arrival.answered(response.Timestamp, time.Now()) {
+		return nil
+	}
 	menu := s.virtualContainer
 	if menu != nil && menu.syncToken != 0 && latencyAnswers(response.Timestamp, menu.syncToken) {
 		f := menu.synced
