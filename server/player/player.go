@@ -486,6 +486,10 @@ func (p *Player) TerrainArrived(a session.Arrival) {
 	}
 }
 
+// ArriveFacing tells the session that the player is about to be moved to where they will face yaw and see for the
+// blocks passed, so that TerrainArrived waits for the ground there too.
+func (p *Player) ArriveFacing(yaw float64, blocks int) { p.session().ArriveFacing(yaw, blocks) }
+
 // Transfer transfers the player to a server at the address passed. If the address could not be resolved, an
 // error is returned. If it is returned, the player is closed and transferred to the server.
 func (p *Player) Transfer(address string) error {
