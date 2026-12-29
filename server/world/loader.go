@@ -154,21 +154,38 @@ func (l *Loader) viewChunk(tx *Tx, pos ChunkPos, c *Column) {
 	w.addViewer(tx, c, l)
 }
 
-// Near returns how many chunks within r of the loader's position still wait in its queue, and how many are being loaded.
-func (l *Loader) Near(r int) (queued, loading int) {
+// Awaiting returns how many of the chunks that in accepts still wait in the loader's queue, and how many are being
+// loaded.
+func (l *Loader) Awaiting(in func(ChunkPos) bool) (queued, loading int) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	for _, pos := range l.loadQueue {
-		if ChunkDistance(pos, l.pos) <= int32(r) {
+		if in(pos) {
 			queued++
 		}
 	}
 	for pos := range l.pending {
-		if ChunkDistance(pos, l.pos) <= int32(r) {
+		if in(pos) {
 			loading++
 		}
 	}
 	return queued, loading
+}
+
+// First moves the queued chunks that in accepts to the front of the queue, in the order they were in. It holds until
+// the loader moves to another chunk.
+func (l *Loader) First(in func(ChunkPos) bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	first, rest := make([]ChunkPos, 0, len(l.loadQueue)), []ChunkPos(nil)
+	for _, pos := range l.loadQueue {
+		if in(pos) {
+			first = append(first, pos)
+		} else {
+			rest = append(rest, pos)
+		}
+	}
+	l.loadQueue = append(first, rest...)
 }
 
 // Chunk attempts to return a chunk at the given ChunkPos. If the chunk is not loaded, the second return value will
