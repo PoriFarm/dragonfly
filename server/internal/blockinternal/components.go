@@ -24,11 +24,7 @@ func Components(identifier string, b world.CustomBlock, blockID int32) map[strin
 		})
 	}
 	if _, ok := b.(block.Breakable); ok {
-		// The component's value is the seconds the client takes to destroy the block.
-		// Bedrock has no per-tool speed component, so the bare-handed
-		// duration is the only one a static definition can carry.
-		seconds := block.BreakDuration(b, item.Stack{}, block.BreakContext{}).Seconds()
-		builder.AddComponent("minecraft:destructible_by_mining", map[string]any{"value": float32(seconds)})
+		builder.AddComponent("minecraft:destructible_by_mining", map[string]any{"value": MiningValue(b)})
 	}
 	if frictional, ok := b.(block.Frictional); ok {
 		builder.AddComponent("minecraft:friction", map[string]any{"value": float32(frictional.Friction())})
@@ -52,6 +48,17 @@ func Components(identifier string, b world.CustomBlock, blockID int32) map[strin
 		builder.SetMenuCategory(item.Category())
 	}
 	return builder.Construct()
+}
+
+// clientMiningFactor is how many seconds the client takes per unit of minecraft:destructible_by_mining. Despite
+// its name in older formats (seconds_to_destroy), the value acts as a hardness: a value of 1 takes 1.5 seconds.
+const clientMiningFactor = 1.5
+
+// MiningValue returns the minecraft:destructible_by_mining value with which the client takes as long to destroy
+// b as block.BreakDuration says. Bedrock has no per-tool speed component, so the bare-handed duration is the
+// only one a static definition can carry.
+func MiningValue(b world.Block) float32 {
+	return float32(block.BreakDuration(b, item.Stack{}, block.BreakContext{}).Seconds() / clientMiningFactor)
 }
 
 // componentsFromProperties builds a base components map that includes all the common data between a regular block and
