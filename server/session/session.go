@@ -592,14 +592,18 @@ func (s *Session) sendChunks(tx *world.Tx, c Controllable) {
 	now := time.Now()
 	if s.arrival.move(columnOf(pos), worldSwitched, now) {
 		s.arrival.have(func(pos world.ChunkPos) bool { _, ok := s.chunkLoader.Chunk(pos); return ok })
+		s.chunkLoader.First(s.arrival.watched())
 	}
 	queued, loading := 0, 0
 	if s.arrival.watching() {
-		queued, loading = s.chunkLoader.Near(arrivalRadius)
+		queued, loading = s.chunkLoader.Awaiting(s.arrival.watched())
 	}
 	s.blobMu.Lock()
-	toLoad, arrived := s.arrival.tick(queued, loading, len(s.openChunkTransactions), now)
+	toLoad, ask, arrived := s.arrival.tick(queued, loading, len(s.openChunkTransactions), now)
 	s.blobMu.Unlock()
+	if ask != 0 {
+		s.writePacket(&packet.NetworkStackLatency{Timestamp: ask, NeedsResponse: true})
+	}
 	if arrived != nil {
 		if r, ok := c.(interface{ TerrainArrived(Arrival) }); ok {
 			r.TerrainArrived(*arrived)
