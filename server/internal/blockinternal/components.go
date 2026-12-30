@@ -71,7 +71,10 @@ func componentsFromProperties(props customblock.Properties) map[string]any {
 		components["minecraft:collision_box"] = collisionBoxComponent(props.CollisionBox)
 	}
 	if props.NoSelection {
-		components["minecraft:selection_box"] = map[string]any{"enabled": false}
+		// The game sends the size along even when there is nothing to select.
+		box := selectionBoxComponent(cube.Box(0, 0, 0, 1, 1, 1))
+		box["enabled"] = false
+		components["minecraft:selection_box"] = box
 	} else if props.SelectionBox != (cube.BBox{}) {
 		components["minecraft:selection_box"] = selectionBoxComponent(props.SelectionBox)
 	}
