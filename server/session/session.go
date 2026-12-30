@@ -37,6 +37,7 @@ type Session struct {
 	cameraPresetsSent bool
 	conf              Config
 	once, connOnce    sync.Once
+	end               sessionEnd
 
 	ent      *world.EntityHandle
 	conn     Conn
@@ -211,6 +212,7 @@ func (conf Config) New(conn Conn) *Session {
 	if conf.Log == nil {
 		conf.Log = slog.Default()
 	}
+	plain := conf.Log
 	conf.Log = conf.Log.With("name", conn.IdentityData().DisplayName, "uuid", conn.IdentityData().Identity, "raddr", conn.RemoteAddr().String())
 
 	s := &Session{}
@@ -236,6 +238,7 @@ func (conf Config) New(conn Conn) *Session {
 		debugShapes:            make(map[int]debug.Shape),
 		debugShapeUpdates:      make([]debugShapeUpdate, 0, 256),
 	}
+	s.end.log, s.end.name = plain, conn.IdentityData().DisplayName
 	s.viewLayer = world.NewViewLayer(s)
 	s.openedWindow.Store(inventory.New(1, nil))
 	s.openedPos.Store(&cube.Pos{})
@@ -413,6 +416,7 @@ func (s *Session) closeStep(what string, f func()) {
 // eventually.
 func (s *Session) CloseConnection() {
 	s.connOnce.Do(func() {
+		s.end.because("server", errors.New("connection closed"))
 		_ = s.conn.Close()
 		close(s.closeBackground)
 	})
@@ -500,11 +504,13 @@ func (s *Session) handlePackets() {
 	for {
 		pk, err := s.conn.ReadPacket()
 		if err != nil {
+			s.end.because("connection", err)
 			s.conf.Log.Debug("session read ended", "error", err)
 			return
 		}
 		err = s.handlePacketSafely(pk)
 		if err != nil {
+			s.end.because("packet", err)
 			if sessionOwnerStopped(err) {
 				return
 			}
@@ -532,6 +538,7 @@ func (s *Session) background() {
 		return nil
 	}); err != nil {
 		if !sessionOwnerStopped(err) {
+			s.end.because("background", err)
 			s.conf.Log.Debug("prepare command updates: " + err.Error())
 			s.CloseConnection() // without this goroutine the player would see no chunks
 		}
@@ -559,6 +566,7 @@ func (s *Session) background() {
 				return nil
 			}); err != nil {
 				if !sessionOwnerStopped(err) {
+					s.end.because("background", err)
 					s.conf.Log.Debug("update session background: " + err.Error())
 					s.CloseConnection()
 				}
