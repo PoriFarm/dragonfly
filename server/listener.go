@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,7 +164,7 @@ func (uc UserConfig) netherNetListenerFunc(conf Config) (Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse UDP port range: %w", err)
 	}
-	return NetherNetConfig{Address: address, Key: key, Domain: nn.Domain, UDPPorts: r, PublicIP: nn.PublicIP, TLSForward: nn.TLSForward, TLSCertFile: nn.TLSCertFile, TLSKeyFile: nn.TLSKeyFile}.Listener(conf)
+	return NetherNetConfig{Address: address, Key: key, Domain: nn.Domain, UDPPorts: r, PublicIP: nn.PublicIP, BindAddresses: nn.BindAddresses, TLSForward: nn.TLSForward, TLSCertFile: nn.TLSCertFile, TLSKeyFile: nn.TLSKeyFile}.Listener(conf)
 }
 
 // ListenNetwork returns a Listener accepting connections for conf over any
@@ -216,6 +217,9 @@ type NetherNetConfig struct {
 	// PublicIP replaces the local addresses advertised to players, for a server whose
 	// UDPPorts are forwarded from this address. If empty, local addresses are advertised.
 	PublicIP string
+	// BindAddresses are the local IP addresses that take UDP. If empty, all but the
+	// link-local and loopback ones do.
+	BindAddresses []string
 	// TLSForward is the address TLS connections to Address are handed to unchanged, for a
 	// server holding a certificate. If empty, the endpoint only speaks plain HTTP.
 	TLSForward string
@@ -287,6 +291,19 @@ func (c *closeFuncs) Close() (err error) {
 	return err
 }
 
+// udpAddresses returns which local addresses take UDP: those in bind. loopback reports whether one of them is a
+// loopback address, which is otherwise left out.
+func udpAddresses(bind []string) (keep func(ip net.IP) bool, loopback bool, err error) {
+	ips := make([]net.IP, len(bind))
+	for i, address := range bind {
+		if ips[i] = net.ParseIP(address); ips[i] == nil || ips[i].IsUnspecified() {
+			return nil, false, fmt.Errorf("UDP address %q is not the IP address of an interface", address)
+		}
+		loopback = loopback || ips[i].IsLoopback()
+	}
+	return func(ip net.IP) bool { return slices.ContainsFunc(ips, ip.Equal) }, loopback, nil
+}
+
 // Listener returns a Listener accepting NetherNet connections signaled over HTTP.
 func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 	log := conf.Log.With("net origin", "nethernet")
@@ -302,10 +319,22 @@ func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 
 	var deferred closeFuncs
 	settingEngine := webrtc.SettingEngine{}
+	// A link-local address cannot be bound without care for its zone, and is no use to players.
+	keep, loopback := func(ip net.IP) bool { return !ip.IsLinkLocalUnicast() }, false
+	if len(nc.BindAddresses) > 0 {
+		var err error
+		if keep, loopback, err = udpAddresses(nc.BindAddresses); err != nil {
+			return nil, err
+		}
+		settingEngine.SetIPFilter(keep)
+		settingEngine.SetIncludeLoopbackCandidate(loopback)
+	}
 	if ports := nc.UDPPorts; ports.Min != 0 && ports.Min == ports.Max {
-		// A link-local address cannot be bound without care for its zone, and is no use to players.
-		keep := func(ip net.IP) bool { return !ip.IsLinkLocalUnicast() }
-		mux, err := ice.NewMultiUDPMuxFromPort(int(ports.Min), ice.UDPMuxFromPortWithIPFilter(keep))
+		opts := []ice.UDPMuxFromPortOption{ice.UDPMuxFromPortWithIPFilter(keep)}
+		if loopback {
+			opts = append(opts, ice.UDPMuxFromPortWithLoopback())
+		}
+		mux, err := ice.NewMultiUDPMuxFromPort(int(ports.Min), opts...)
 		if err != nil {
 			return nil, fmt.Errorf("allocate UDP mux: %w", err)
 		}
