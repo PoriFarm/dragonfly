@@ -356,7 +356,7 @@ func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 	}
 	lcfg := nethernet.ListenConfig{
 		API:            webrtc.NewAPI(webrtc.WithSettingEngine(settingEngine)),
-		Log:            log,
+		Log:            slog.New(joinQueueLog{log.Handler()}),
 		AllowAnonymous: conf.AuthDisabled,
 		IssueServerIdentity: func(ctx context.Context) (*nethernet.Identity, error) {
 			return nethernet.ServerIdentity(nc.Key, nc.Domain)
@@ -405,7 +405,7 @@ func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 		return tcp.Close()
 	})
 
-	handler := endpoint.HandlerConfig{Logger: httpLog, Credentials: nc.Credentials}.New()
+	handler := endpoint.HandlerConfig{Logger: slog.New(joinQueueLog{httpLog.Handler()}), Credentials: nc.Credentials}.New()
 	cfg := listenerConfig(conf)
 	l, err := cfg.ListenNetwork(minecraft.NetherNet{
 		Signaling:    handler,
@@ -416,7 +416,7 @@ func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 		return nil, fmt.Errorf("create NetherNet listener: %w", err)
 	}
 
-	httpServer.Handler = logHTTPRequests(httpLog, handler)
+	httpServer.Handler = logHTTPRequests(httpLog, queueJoins(handler))
 	serving = true
 	go func() {
 		err := httpServer.Serve(tcp)
