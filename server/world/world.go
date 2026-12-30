@@ -1617,18 +1617,33 @@ func (w *World) beforeSave(tx *Tx) bool {
 
 // closeUnusedChunk closes all chunks currently not in use by any viewer.
 func (w *World) closeUnusedChunks(tx *Tx) {
-	saved := true
-	for _, c := range w.chunks {
-		if len(c.viewers) == 0 && c.moved {
+	saved, near := true, w.nearPlayers()
+	for pos, c := range w.chunks {
+		if len(c.viewers) == 0 && c.moved && !near[pos] {
 			saved = w.beforeSave(tx)
 			break
 		}
 	}
 	for pos, c := range w.chunks {
-		if len(c.viewers) == 0 && (saved || !c.moved) {
+		if len(c.viewers) == 0 && (saved || !c.moved) && !near[pos] {
 			w.closeChunk(tx, pos, c)
 		}
 	}
+}
+
+// nearPlayers returns the chunks that players are in and those around them. Players who only now arrived do not view
+// these yet, and closing them would close the players, which ends their session, and what came along with them.
+func (w *World) nearPlayers() map[ChunkPos]bool {
+	near := make(map[ChunkPos]bool, 9*len(w.players))
+	for h := range w.players {
+		at := w.entities[h]
+		for x := int32(-1); x <= 1; x++ {
+			for z := int32(-1); z <= 1; z++ {
+				near[ChunkPos{at[0] + x, at[1] + z}] = true
+			}
+		}
+	}
+	return near
 }
 
 // Column represents the data of a chunk including the (block) entities and
