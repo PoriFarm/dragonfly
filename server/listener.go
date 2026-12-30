@@ -287,6 +287,10 @@ func (c *closeFuncs) Close() (err error) {
 	return err
 }
 
+// trustPromptTimeout is how long a player may take from asking to join until their connection stands, with the trust
+// prompt for a server that is new to them in between. ICE itself gives up after 30 seconds of silence.
+const trustPromptTimeout = 35 * time.Second
+
 // Listener returns a Listener accepting NetherNet connections signaled over HTTP.
 func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 	log := conf.Log.With("net origin", "nethernet")
@@ -327,6 +331,11 @@ func (nc NetherNetConfig) Listener(conf Config) (Listener, error) {
 		AllowAnonymous: conf.AuthDisabled,
 		IssueServerIdentity: func(ctx context.Context) (*nethernet.Identity, error) {
 			return nethernet.ServerIdentity(nc.Key, nc.Domain)
+		},
+		// The transports start only once the player has answered the trust prompt, which go-nethernet waits 5 seconds
+		// for: whoever read the prompt before pressing the button could not join.
+		ConnContext: func(parent context.Context, _ *nethernet.Conn) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(parent, trustPromptTimeout)
 		},
 	}
 
