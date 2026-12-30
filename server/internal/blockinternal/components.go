@@ -70,11 +70,23 @@ func componentsFromProperties(props customblock.Properties) map[string]any {
 	} else if props.CollisionBox != (cube.BBox{}) {
 		components["minecraft:collision_box"] = collisionBoxComponent(props.CollisionBox)
 	}
-	if props.SelectionBox != (cube.BBox{}) {
+	if props.NoSelection {
+		// The game sends the size along even when there is nothing to select.
+		box := selectionBoxComponent(cube.Box(0, 0, 0, 1, 1, 1))
+		box["enabled"] = false
+		components["minecraft:selection_box"] = box
+	} else if props.SelectionBox != (cube.BBox{}) {
 		components["minecraft:selection_box"] = selectionBoxComponent(props.SelectionBox)
 	}
 	if props.Geometry != "" {
-		components["minecraft:geometry"] = map[string]any{"identifier": props.Geometry}
+		geometry := map[string]any{"identifier": props.Geometry}
+		if props.Culling != "" {
+			geometry["culling"] = props.Culling
+		}
+		if props.CullingLayer != "" {
+			geometry["culling_layer"] = props.CullingLayer
+		}
+		components["minecraft:geometry"] = geometry
 	} else if props.Cube {
 		components["minecraft:geometry"] = map[string]any{"identifier": "minecraft:geometry.full_block"}
 	}

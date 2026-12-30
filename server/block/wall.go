@@ -124,9 +124,16 @@ func (w Wall) WithConnectionType(direction cube.Direction, connection WallConnec
 	return w
 }
 
+// Connected returns the wall with the connections and the post that it would have at a position in a block source.
+func (w Wall) Connected(pos cube.Pos, src world.BlockSource) Wall {
+	w, _ = w.calculateConnections(src, pos)
+	w, _ = w.calculatePost(src, pos)
+	return w
+}
+
 // calculateConnections calculates the correct connections for the wall at a given position in a world. The updated wall
 // is returned and a bool to determine if any changes were made.
-func (w Wall) calculateConnections(tx *world.Tx, pos cube.Pos) (Wall, bool) {
+func (w Wall) calculateConnections(tx world.BlockSource, pos cube.Pos) (Wall, bool) {
 	var updated bool
 	abovePos := pos.Add(cube.Pos{0, 1, 0})
 	above := tx.Block(abovePos)
@@ -184,7 +191,7 @@ func (w Wall) calculateConnections(tx *world.Tx, pos cube.Pos) (Wall, bool) {
 
 // calculatePost calculates the correct post bit for the wall at a given position in a world. The updated wall is
 // returned and a bool to determine if any changes were made.
-func (w Wall) calculatePost(tx *world.Tx, pos cube.Pos) (Wall, bool) {
+func (w Wall) calculatePost(tx world.BlockSource, pos cube.Pos) (Wall, bool) {
 	var updated bool
 	abovePos := pos.Add(cube.Pos{0, 1, 0})
 	above := tx.Block(abovePos)
