@@ -36,7 +36,7 @@ func TestGeometryCullingAndNoSelection(t *testing.T) {
 	if g := c["minecraft:geometry"]; !reflect.DeepEqual(g, want) {
 		t.Errorf("the geometry is sent as %v", g)
 	}
-	if s := c["minecraft:selection_box"]; !reflect.DeepEqual(s, map[string]any{"enabled": false}) {
+	if s := c["minecraft:selection_box"]; !reflect.DeepEqual(s, map[string]any{"enabled": false, "origin": []float32{-8, 0, -8}, "size": []float32{16, 16, 16}}) {
 		t.Errorf("the selection box is sent as %v", s)
 	}
 	c = componentsFromProperties(customblock.Properties{Geometry: "geometry.a"})
