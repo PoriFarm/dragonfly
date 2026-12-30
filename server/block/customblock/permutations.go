@@ -12,12 +12,19 @@ type Properties struct {
 	CollisionBox cube.BBox
 	// NoCollision disables the client collision box, for plants players walk through. It wins over CollisionBox.
 	NoCollision bool
+	// NoSelection has the client look and click through the block. It wins over SelectionBox.
+	NoSelection bool
 	// Cube determines whether the block should inherit the default cube geometry. This will only be considered if the
 	// Geometry field is empty.
 	Cube bool
 	// Geometry represents the geometry identifier that should be used for the block. If you want to use the default
 	// cube geometry, leave this field empty and set Cube to true.
 	Geometry string
+	// Culling is the identifier of the block culling rules in the resource pack that say which faces of the Geometry
+	// are left out next to which blocks. It needs a Geometry of one's own.
+	Culling string
+	// CullingLayer groups blocks for the same_culling_layer condition of those rules.
+	CullingLayer string
 	// MapColour represents the hex colour that should be used for the block on a map.
 	MapColour string
 	// Rotation represents the rotation of the block. Rotations are only applied in 90 degree increments, meaning
