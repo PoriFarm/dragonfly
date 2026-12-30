@@ -278,6 +278,10 @@ type UserConfig struct {
 			// behind NAT or in a container whose own address they cannot reach.
 			// If empty, the addresses of the local interfaces are advertised.
 			PublicIP string
+			// BindAddresses are the IP addresses of this machine that take UDP. If
+			// empty, all of them do. An address players do not reach, such as a
+			// loopback one, keeps them out.
+			BindAddresses []string
 			// TLSForward is the address TLS connections to the signaling port are
 			// handed to, for a server with a certificate. Plain HTTP stays here.
 			TLSForward string
